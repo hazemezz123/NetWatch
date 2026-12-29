@@ -3,7 +3,7 @@
 use crate::dto::{AppStatusDto, AppTrafficSnapshotDto, SpeedPoint};
 use monitor_core::{AppTrafficSnapshot, HistoryStore, NetworkMonitor};
 use std::collections::VecDeque;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -44,6 +44,9 @@ pub(crate) struct AppState {
     pub(crate) speed_ring: Mutex<VecDeque<SpeedPoint>>,
     /// Set once the user chooses Quit so `ExitRequested` is allowed through.
     pub(crate) quitting: AtomicBool,
+    /// Whether live capture was active before an update handoff, so a failed
+    /// install can restart background capture when the exit is aborted.
+    pub(crate) resume_live_after_update: AtomicBool,
     /// Running ticker thread handle, if live capture is active.
     pub(crate) ticker: Mutex<Option<TickerHandle>>,
 }
@@ -70,6 +73,7 @@ impl AppState {
             history: Mutex::new(history),
             speed_ring: Mutex::new(VecDeque::with_capacity(MAX_SPEED_POINTS)),
             quitting: AtomicBool::new(false),
+            resume_live_after_update: AtomicBool::new(false),
             ticker: Mutex::new(None),
         }
     }
@@ -141,15 +145,36 @@ impl AppState {
 
     /// Stop the ticker thread and the live monitor, performing the monitor's
     /// final SQLite flush and ETW cleanup. Safe to call more than once.
-    pub(crate) fn stop_background(&self) {
+    /// Returns whether live capture was active before this call.
+    pub(crate) fn stop_background(&self) -> bool {
         let ticker = lock(&self.ticker).take();
         if let Some(ticker) = ticker {
             ticker.stop();
         }
         let monitor = lock(&self.monitor).take();
+        let was_live = monitor.is_some();
         if let Some(mut monitor) = monitor {
             monitor.stop();
         }
+        was_live
+    }
+
+    /// Begin an update handoff: allow `ExitRequested` through, stop the ticker
+    /// and network monitor so SQLite flushes and ETW cleans up, and remember
+    /// whether live capture must be restarted if installation fails.
+    pub(crate) fn prepare_for_update(&self) -> bool {
+        self.quitting.store(true, Ordering::SeqCst);
+        let was_live = self.stop_background();
+        self.resume_live_after_update
+            .fetch_or(was_live, Ordering::SeqCst);
+        was_live
+    }
+
+    /// Roll back an update handoff when installation fails before closing.
+    /// Returns whether live capture should be restarted.
+    pub(crate) fn abort_update_exit(&self) -> bool {
+        self.quitting.store(false, Ordering::SeqCst);
+        self.resume_live_after_update.swap(false, Ordering::SeqCst)
     }
 }
 
@@ -379,5 +404,35 @@ mod tests {
         assert!(lock(&state.ticker).is_none());
         // Calling cleanup again is harmless.
         state.stop_background();
+    }
+
+    #[test]
+    fn prepare_for_update_stops_capture_and_abort_rolls_back_the_handoff() {
+        let state = AppState::new(memory_history(), None, None);
+        let (tx, rx) = mpsc::channel::<()>();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stopped_in_thread = Arc::clone(&stopped);
+        let join = thread::spawn(move || {
+            let _ = rx.recv_timeout(Duration::from_secs(5));
+            stopped_in_thread.store(true, Ordering::SeqCst);
+        });
+        state.set_ticker(TickerHandle::new(tx, join));
+
+        assert!(!state.prepare_for_update());
+        assert!(state.quitting.load(Ordering::SeqCst));
+        assert!(stopped.load(Ordering::SeqCst), "ticker thread did not stop");
+        assert!(lock(&state.ticker).is_none());
+        assert!(!state.resume_live_after_update.load(Ordering::SeqCst));
+
+        // Simulate that live capture was active when the handoff began.
+        state.resume_live_after_update.store(true, Ordering::SeqCst);
+
+        assert!(state.abort_update_exit());
+        assert!(!state.quitting.load(Ordering::SeqCst));
+        assert!(!state.resume_live_after_update.load(Ordering::SeqCst));
+
+        // A second abort without a new handoff does not request a restart.
+        assert!(!state.abort_update_exit());
+        assert!(!state.quitting.load(Ordering::SeqCst));
     }
 }

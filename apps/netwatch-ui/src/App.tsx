@@ -9,6 +9,7 @@ import { LiveChart } from "./components/LiveChart";
 import { LiveUnavailable } from "./components/LiveUnavailable";
 import { SettingsModal } from "./components/SettingsModal";
 import { NetWatchMark } from "./components/icons";
+import { useUpdater } from "./hooks/useUpdater";
 import {
   getHistoryApps,
   getHistoryTimeline,
@@ -60,8 +61,10 @@ export default function App() {
   const [tab, setTab] = useState<ViewTab>("history");
   const [noticeDismissed, setNoticeDismissed] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsFocusUpdates, setSettingsFocusUpdates] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [restartMessage, setRestartMessage] = useState<string | null>(null);
+  const updater = useUpdater();
 
   // Live data (rolling 60s window of speed samples plus latest app snapshots).
   const [livePoints, setLivePoints] = useState<SpeedPoint[]>([]);
@@ -236,6 +239,19 @@ export default function App() {
     setShowLocalOnly(false);
   };
 
+  const openSettings = () => {
+    setSettingsFocusUpdates(false);
+    setSettingsOpen(true);
+  };
+
+  const openUpdateSettings = () => {
+    setSettingsFocusUpdates(true);
+    setSettingsOpen(true);
+  };
+
+  const availableUpdateVersion =
+    updater.state.phase === "available" ? updater.state.version : null;
+
   if (bootError) {
     return (
       <BootShell>
@@ -271,8 +287,10 @@ export default function App() {
       <Header
         status={status}
         tab={tab}
+        updateVersion={availableUpdateVersion}
+        onOpenUpdates={openUpdateSettings}
         onTabChange={handleTabChange}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={openSettings}
       />
 
       {!status.is_live && !noticeDismissed ? (
@@ -347,6 +365,8 @@ export default function App() {
 
       {settingsOpen ? (
         <SettingsModal
+          updater={updater}
+          focusUpdates={settingsFocusUpdates}
           onClose={() => setSettingsOpen(false)}
           onHistoryCleared={handleHistoryCleared}
         />

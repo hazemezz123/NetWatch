@@ -2,9 +2,11 @@
 // absent (for example `bun run dev` opened in a normal browser). The desktop
 // app always talks to the Rust backend in `src-tauri`.
 //
-// Append `?preview=history` to preview the History-only state, or
-// `?preview=vpn` to preview an active VPN adapter with tunneled traffic.
+// Append `?preview=history` to preview the History-only state,
+// `?preview=vpn` to preview an active VPN adapter with tunneled traffic, or
+// `?preview=update` to preview an available v1.2.0 in-app update.
 
+import type { DownloadEvent } from "@tauri-apps/plugin-updater";
 import type {
   AppStatus,
   HistoryAppRecord,
@@ -15,12 +17,15 @@ import type {
   TimelineBucket,
   TrafficTickPayload,
 } from "../types";
+import type { UpdateHandle } from "./updater";
 
 const previewParams =
   typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
 const PREVIEW = previewParams?.get("preview");
 const HISTORY_ONLY = PREVIEW === "history";
 const VPN_PREVIEW = PREVIEW === "vpn";
+const UPDATE_PREVIEW = PREVIEW === "update";
+const MOCK_APP_VERSION = "1.1.0";
 
 // In the VPN preview, split the mock external traffic into direct and
 // tunneled portions. SpeedPoint (charts/KPIs/tray) carries direct only, while
@@ -404,4 +409,83 @@ export async function mockClearHistory(): Promise<void> {
   historyCleared = true;
   // Mirrors the real VACUUM: only the empty schema pages remain.
   dbSizeBytes = 4_096;
+}
+
+export async function mockGetAppVersion(): Promise<string> {
+  return MOCK_APP_VERSION;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function simulateMockDownload(onEvent?: (event: DownloadEvent) => void): Promise<void> {
+  const totalBytes = 3_100_126;
+  onEvent?.({ event: "Started", data: { contentLength: totalBytes } });
+  return new Promise((resolve) => {
+    const durationMs = 2_800;
+    const startedAt = Date.now();
+    let sentBytes = 0;
+
+    const step = () => {
+      const elapsed = Date.now() - startedAt;
+      const t = Math.min(1, elapsed / durationMs);
+      const eased = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
+      const target = Math.round(totalBytes * eased);
+      if (target > sentBytes) {
+        onEvent?.({ event: "Progress", data: { chunkLength: target - sentBytes } });
+        sentBytes = target;
+      }
+      if (t >= 1) {
+        if (sentBytes < totalBytes) {
+          onEvent?.({ event: "Progress", data: { chunkLength: totalBytes - sentBytes } });
+        }
+        onEvent?.({ event: "Finished" });
+        resolve();
+        return;
+      }
+      setTimeout(step, 32);
+    };
+    step();
+  });
+}
+
+function createMockUpdate(): UpdateHandle {
+  return {
+    version: "1.2.0",
+    date: "2026-12-29T12:00:00Z",
+    body: [
+      "What's new in NetWatch v1.2.0",
+      "",
+      "- Faster live capture startup and lower memory use",
+      "- Per-app update progress and a calmer Settings layout",
+      "- Reliability fixes for installer handoff on Windows",
+    ].join("\n"),
+    async download(onEvent) {
+      await simulateMockDownload(onEvent);
+    },
+    async install() {
+      // The real Windows install closes the app. Keep the preview on the
+      // installing state briefly so the handoff text is visible.
+      await delay(1_400);
+    },
+    async close() {},
+  };
+}
+
+export async function mockCheckForUpdate(): Promise<UpdateHandle | null> {
+  if (!UPDATE_PREVIEW) {
+    await delay(300);
+    return null;
+  }
+  await delay(500);
+  return createMockUpdate();
+}
+
+export async function mockPrepareForUpdate(): Promise<void> {
+  // Browser preview has no background capture or Windows installer to stop.
+}
+
+export async function mockAbortUpdateExit(): Promise<void> {
+  // Browser preview has no background capture to restart.
 }

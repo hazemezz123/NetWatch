@@ -19,7 +19,7 @@ mod tray;
 
 use crate::dto::{AppTrafficSnapshotDto, TrafficTickPayload, friendly_live_error};
 use crate::flags::{WAIT_FOR_PID_TIMEOUT_MS, parse_launch_flags};
-use crate::state::{AppState, TickAccumulator, TickerHandle};
+use crate::state::{AppState, TickAccumulator, TickerHandle, lock};
 use crate::tray::{
     TRAY_ELEVATE_ID, TRAY_ID, TRAY_OPEN_ID, TRAY_QUIT_ID, tray_shows_elevate, tray_tooltip,
     update_tooltip,
@@ -57,6 +57,7 @@ pub fn run() {
     let start_minimized = flags.minimized;
 
     let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // A second launch (or shortcut/installer launch) surfaces the
             // running instance instead of starting another one.
@@ -113,6 +114,9 @@ pub fn run() {
             commands::set_autostart,
             commands::open_data_folder,
             commands::clear_history,
+            commands::get_app_version,
+            commands::prepare_for_update,
+            commands::abort_update_exit,
         ]);
 
     builder
@@ -241,6 +245,28 @@ fn quit_app(app: &AppHandle) {
     state.quitting.store(true, Ordering::SeqCst);
     state.stop_background();
     app.exit(0);
+}
+
+/// Restart live capture and its ticker after an update handoff was aborted.
+///
+/// Used by `abort_update_exit` so a failed `update.install()` leaves NetWatch
+/// fully responsive instead of stuck in a stopped state.
+pub(crate) fn start_live_capture(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let monitor = match NetworkMonitor::start() {
+        Ok(monitor) => monitor,
+        Err(err) => {
+            let reason = friendly_live_error(&err);
+            eprintln!("netwatch-ui: {reason}");
+            *lock(&state.live_error) = Some(reason.clone());
+            return Err(reason);
+        }
+    };
+    *lock(&state.monitor) = Some(monitor);
+    *lock(&state.live_error) = None;
+    let ticker = spawn_ticker(app.clone());
+    state.set_ticker(ticker);
+    Ok(())
 }
 
 /// Spawn the 1-second ticker thread that feeds the live chart, table, and tray tooltip.

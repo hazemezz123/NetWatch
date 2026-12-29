@@ -110,6 +110,11 @@ pub(crate) fn clear_history_in(store: &HistoryStore) -> Result<(), String> {
         .map_err(|err| format!("failed to clear history: {err}"))
 }
 
+/// Running application version embedded at compile time.
+pub(crate) fn app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
 #[tauri::command]
 pub(crate) fn get_app_status(state: State<'_, AppState>) -> AppStatusDto {
     state.status()
@@ -176,6 +181,30 @@ pub(crate) fn open_data_folder(state: State<'_, AppState>) -> Result<(), String>
 pub(crate) fn clear_history(state: State<'_, AppState>) -> Result<(), String> {
     let store = lock(&state.history);
     clear_history_in(&store)
+}
+
+#[tauri::command]
+pub(crate) fn get_app_version() -> String {
+    app_version()
+}
+
+/// Allow the app to exit and stop background capture before the Windows
+/// updater installer takes over. The final SQLite flush and ETW cleanup run
+/// here; the process stays alive until `update.install()` closes it.
+#[tauri::command(async)]
+pub(crate) fn prepare_for_update(state: State<'_, AppState>) -> Result<(), String> {
+    state.prepare_for_update();
+    Ok(())
+}
+
+/// Roll back `prepare_for_update` when installation fails before closing.
+/// Restarts live capture and its ticker if capture was active beforehand.
+#[tauri::command(async)]
+pub(crate) fn abort_update_exit(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if state.abort_update_exit() {
+        crate::start_live_capture(&app)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -645,6 +674,15 @@ mod tests {
             after < before,
             "clearing should reclaim space: before={before}, after={after}"
         );
+    }
+
+    #[test]
+    fn get_app_version_returns_the_compiled_package_version() {
+        let version = get_app_version();
+        assert_eq!(version, app_version());
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(version, "1.1.0");
+        assert_eq!(version.split('.').count(), 3);
     }
 
     #[test]

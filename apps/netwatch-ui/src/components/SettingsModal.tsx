@@ -5,9 +5,11 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
 } from "react";
+import type { UpdaterController } from "../hooks/useUpdater";
 import { clearHistory, getSettings, openDataFolder, setAutostart } from "../lib/backend";
 import { errorMessage } from "../lib/errors";
 import { formatBytes } from "../lib/format";
+import { formatUpdateDate } from "../lib/updater";
 import type { Settings } from "../types";
 import { CloseIcon, FolderIcon, ShieldIcon, SpinnerIcon } from "./icons";
 
@@ -20,9 +22,13 @@ function autostartHelperText(isAdmin: boolean): string {
 export function SettingsModal({
   onClose,
   onHistoryCleared,
+  updater,
+  focusUpdates = false,
 }: {
   onClose: () => void;
   onHistoryCleared: () => void;
+  updater: UpdaterController;
+  focusUpdates?: boolean;
 }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loading, setLoading] = useState(true);
@@ -39,8 +45,15 @@ export function SettingsModal({
   const [clearError, setClearError] = useState<string | null>(null);
   const [historyCleared, setHistoryCleared] = useState(false);
 
-  const busy = togglingAutostart || clearing;
+  const updateState = updater.state;
+  const updateChecking = updateState.phase === "checking";
+  const updateBusy = updateState.phase === "downloading" || updateState.phase === "installing";
+  const busy = togglingAutostart || clearing || updateBusy;
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const updatesSectionRef = useRef<HTMLElement | null>(null);
+  const updatesHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const releaseDate =
+    updateState.phase === "available" ? formatUpdateDate(updateState.date) : null;
 
   const loadSettings = useCallback(async () => {
     setLoading(true);
@@ -65,6 +78,13 @@ export function SettingsModal({
     panelRef.current?.focus();
     return () => previous?.focus();
   }, []);
+
+  // The header update pill opens Settings straight at the Updates section.
+  useEffect(() => {
+    if (!focusUpdates || !settings) return;
+    updatesSectionRef.current?.scrollIntoView({ block: "nearest" });
+    updatesHeadingRef.current?.focus({ preventScroll: true });
+  }, [focusUpdates, settings]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -142,9 +162,9 @@ export function SettingsModal({
         aria-modal="true"
         aria-labelledby="settings-title"
         tabIndex={-1}
-        className="relative my-auto w-full max-w-[520px] rounded-2xl border border-white/10 bg-[#101319] shadow-[0_24px_80px_-20px_rgba(0,0,0,0.85)] outline-none"
+        className="relative my-auto flex max-h-[calc(100vh-2rem)] w-full max-w-[520px] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#101319] shadow-[0_24px_80px_-20px_rgba(0,0,0,0.85)] outline-none sm:max-h-[calc(100vh-3rem)]"
       >
-        <div className="flex items-start justify-between gap-4 border-b border-hairline px-5 py-4">
+        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-hairline px-5 py-4">
           <div>
             <h2
               id="settings-title"
@@ -152,7 +172,7 @@ export function SettingsModal({
             >
               Settings
             </h2>
-            <p className="mt-0.5 text-xs text-muted">Startup behaviour and local history storage.</p>
+            <p className="mt-0.5 text-xs text-muted">Startup, storage, and app updates.</p>
           </div>
           <button
             type="button"
@@ -185,7 +205,7 @@ export function SettingsModal({
           </div>
         ) : settings ? (
           <>
-            <div className="space-y-6 px-5 py-5">
+            <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-5 py-5">
               <section aria-labelledby="settings-startup-heading">
                 <h3
                   id="settings-startup-heading"
@@ -362,10 +382,161 @@ export function SettingsModal({
                   </p>
                 ) : null}
               </section>
+
+              <section ref={updatesSectionRef} aria-labelledby="settings-updates-heading">
+                <h3
+                  id="settings-updates-heading"
+                  ref={updatesHeadingRef}
+                  tabIndex={-1}
+                  className="text-[11px] font-medium uppercase tracking-[0.1em] text-muted outline-none"
+                >
+                  Updates
+                </h3>
+                <div className="mt-2.5 overflow-hidden rounded-xl border border-hairline bg-white/[0.02]">
+                  <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+                    <div className="min-w-0">
+                      <p className="text-[13px] font-medium text-ink">NetWatch</p>
+                      <p className="mt-0.5 text-xs text-muted">
+                        Current version{" "}
+                        <span className="tabular-nums text-slate-300">
+                          {updater.currentVersion ?? "Unknown"}
+                        </span>
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void updater.checkForUpdates()}
+                      disabled={updateChecking || updateBusy}
+                      aria-busy={updateChecking}
+                      className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-hairline bg-white/[0.04] px-2.5 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.07] focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/40 disabled:cursor-not-allowed disabled:opacity-55"
+                    >
+                      {updateChecking ? <SpinnerIcon className="size-3 animate-spin" /> : null}
+                      {updateChecking ? "Checking…" : "Check for Updates"}
+                    </button>
+                  </div>
+
+                  {updateState.phase === "idle" ? (
+                    <div className="border-t border-hairline px-4 py-3.5">
+                      <p className="text-xs leading-5 text-muted">
+                        Updates are fetched from GitHub Releases and verified before installation.
+                      </p>
+                    </div>
+                  ) : null}
+
+                  {updateState.phase === "checking" ? (
+                    <div className="border-t border-hairline px-4 py-3.5">
+                      <p role="status" className="text-xs leading-5 text-muted">
+                        Checking GitHub Releases for updates…
+                      </p>
+                    </div>
+                  ) : null}
+
+                  {updateState.phase === "up-to-date" ? (
+                    <div className="border-t border-hairline px-4 py-3.5">
+                      <p role="status" className="flex items-center gap-2 text-xs text-muted">
+                        <span
+                          className="size-1.5 rounded-full bg-emerald-400/80"
+                          aria-hidden="true"
+                        />
+                        {"You're up to date"}
+                      </p>
+                    </div>
+                  ) : null}
+
+                  {updateState.phase === "available" ? (
+                    <div className="border-t border-sky-400/15 bg-sky-400/[0.05] px-4 py-3.5">
+                      <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                        <p className="text-[13px] font-medium text-sky-100">
+                          NetWatch v{updateState.version} is available
+                        </p>
+                        {releaseDate ? (
+                          <span className="text-[11px] text-slate-400">{releaseDate}</span>
+                        ) : null}
+                      </div>
+                      {updateState.notes ? (
+                        <div className="mt-2 max-h-28 overflow-y-auto whitespace-pre-wrap pr-1 text-xs leading-5 text-slate-300/85">
+                          {updateState.notes}
+                        </div>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => void updater.downloadAndInstall()}
+                        className="mt-3 inline-flex h-8 items-center rounded-lg border border-sky-400/40 bg-sky-400/20 px-3 text-xs font-medium text-sky-50 transition-colors hover:bg-sky-400/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/40"
+                      >
+                        Download &amp; Install v{updateState.version}
+                      </button>
+                    </div>
+                  ) : null}
+
+                  {updateState.phase === "downloading" ? (
+                    <div className="border-t border-hairline px-4 py-3.5">
+                      <div className="flex items-baseline justify-between gap-3">
+                        <span className="text-xs font-medium text-slate-200">
+                          Downloading v{updateState.version}…
+                        </span>
+                        <span className="shrink-0 text-[11.5px] tabular-nums text-muted">
+                          {formatBytes(updateState.downloadedBytes)}
+                          {updateState.totalBytes > 0
+                            ? ` of ${formatBytes(updateState.totalBytes)}`
+                            : ""}
+                          {" · "}
+                          {updateState.percent}%
+                        </span>
+                      </div>
+                      <div
+                        role="progressbar"
+                        aria-label={`Downloading NetWatch v${updateState.version}`}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={updateState.percent}
+                        className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/[0.07]"
+                      >
+                        <div
+                          className="h-full rounded-full bg-sky-400 transition-[width] duration-150 ease-out"
+                          style={{ width: `${updateState.percent}%` }}
+                        />
+                      </div>
+                      <p className="mt-2 text-[11px] leading-4 text-muted">
+                        Monitoring continues while the update downloads.
+                      </p>
+                    </div>
+                  ) : null}
+
+                  {updateState.phase === "installing" ? (
+                    <div className="border-t border-hairline px-4 py-3.5">
+                      <p
+                        role="status"
+                        className="flex items-center gap-2 text-xs leading-5 text-slate-200"
+                      >
+                        <SpinnerIcon className="size-3.5 shrink-0 animate-spin text-sky-300" />
+                        Finishing up and installing update…
+                      </p>
+                    </div>
+                  ) : null}
+
+                  {updateState.phase === "error" ? (
+                    <div className="border-t border-rose-400/15 bg-rose-500/[0.04] px-4 py-3.5">
+                      <p role="alert" className="break-words text-xs leading-5 text-rose-200/90">
+                        {updateState.message}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void updater.checkForUpdates()}
+                        disabled={updateChecking || updateBusy}
+                        className="mt-2 inline-flex h-7 items-center rounded-lg border border-hairline bg-white/[0.04] px-2.5 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.07] focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/40 disabled:opacity-60"
+                      >
+                        Try Again
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              </section>
             </div>
 
-            <div className="flex items-center justify-between gap-3 border-t border-hairline px-5 py-3.5">
-              <span className="text-[11px] text-muted">NetWatch 1.1.0</span>
+            <div className="flex shrink-0 items-center justify-between gap-3 border-t border-hairline px-5 py-3.5">
+              <span className="text-[11px] text-muted">
+                {updater.currentVersion ? `NetWatch ${updater.currentVersion}` : "NetWatch"}
+              </span>
               <button
                 type="button"
                 onClick={onClose}

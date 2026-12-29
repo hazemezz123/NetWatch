@@ -3,6 +3,8 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { check } from "@tauri-apps/plugin-updater";
+import type { UpdateHandle } from "./updater";
 import type {
   AppStatus,
   HistoryAppRecord,
@@ -82,4 +84,27 @@ export async function openDataFolder(): Promise<void> {
 export async function clearHistory(): Promise<void> {
   if (!isTauriRuntime()) return mock.mockClearHistory();
   return invoke<void>("clear_history");
+}
+
+export async function getAppVersion(): Promise<string> {
+  if (!isTauriRuntime()) return mock.mockGetAppVersion();
+  return invoke<string>("get_app_version");
+}
+
+export async function checkForAppUpdate(): Promise<UpdateHandle | null> {
+  if (!isTauriRuntime()) return mock.mockCheckForUpdate();
+  const update = await check();
+  return update;
+}
+
+/** Allow the app to close and flush background capture before installation. */
+export async function prepareForUpdate(): Promise<void> {
+  if (!isTauriRuntime()) return mock.mockPrepareForUpdate();
+  return invoke<void>("prepare_for_update");
+}
+
+/** Roll back the update handoff if installation fails before closing. */
+export async function abortUpdateExit(): Promise<void> {
+  if (!isTauriRuntime()) return mock.mockAbortUpdateExit();
+  return invoke<void>("abort_update_exit");
 }

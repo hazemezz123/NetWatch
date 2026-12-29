@@ -44,14 +44,32 @@ function VpnPill({ adapters }: { adapters: string[] }) {
   );
 }
 
+function UpdatePill({ version, onClick }: { version: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={`NetWatch v${version} is available — open Settings to install`}
+      className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border border-sky-400/20 bg-sky-400/[0.06] px-2.5 text-[11px] font-medium tracking-wide text-sky-200/90 transition-colors hover:border-sky-400/35 hover:bg-sky-400/[0.12] focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/40"
+    >
+      <span className="size-1.5 rounded-full bg-sky-400" aria-hidden="true" />
+      Update v{version}
+    </button>
+  );
+}
+
 export function Header({
   status,
   tab,
+  updateVersion,
+  onOpenUpdates,
   onTabChange,
   onOpenSettings,
 }: {
   status: AppStatus | null;
   tab: ViewTab;
+  updateVersion: string | null;
+  onOpenUpdates: () => void;
   onTabChange: (tab: ViewTab) => void;
   onOpenSettings: () => void;
 }) {
@@ -67,6 +85,7 @@ export function Header({
         {status && (status.vpn_active || status.vpn_adapters.length > 0) ? (
           <VpnPill adapters={status.vpn_adapters} />
         ) : null}
+        {updateVersion ? <UpdatePill version={updateVersion} onClick={onOpenUpdates} /> : null}
 
         <div
           role="tablist"
