@@ -48,11 +48,11 @@ Windows ETW → NetWatch core ─┬→ Live view (updated every second)
 
 Get the latest version from the [**Releases page**](https://github.com/hazemezz123/NetWatch/releases/latest). Release `v1.0.0` contains:
 
-| Choose | File | Size | What it is |
-| --- | --- | ---: | --- |
-| **Installer (recommended)** | [`NetWatch_1.0.0_x64-setup.exe`](https://github.com/hazemezz123/NetWatch/releases/download/v1.0.0/NetWatch_1.0.0_x64-setup.exe) | 2.94 MiB | Per-user install. No Administrator prompt to install. |
-| **Portable** | [`NetWatch-1.0.0-x64-portable.exe`](https://github.com/hazemezz123/NetWatch/releases/download/v1.0.0/NetWatch-1.0.0-x64-portable.exe) | 10.95 MiB | Run directly without installing. |
-| **Checksums** | [`SHA256SUMS.txt`](https://github.com/hazemezz123/NetWatch/releases/download/v1.0.0/SHA256SUMS.txt) | 193 bytes | SHA-256 hashes for both files. |
+| Choose | File | What it is |
+| --- | --- | --- |
+| **Installer (recommended)** | [`NetWatch_1.0.0_x64-setup.exe`](https://github.com/hazemezz123/NetWatch/releases/download/v1.0.0/NetWatch_1.0.0_x64-setup.exe) | 2.94 MiB. Per-user install; no Administrator prompt to install. |
+| **Portable** | [`NetWatch-1.0.0-x64-portable.exe`](https://github.com/hazemezz123/NetWatch/releases/download/v1.0.0/NetWatch-1.0.0-x64-portable.exe) | 10.95 MiB. Run directly without installing. |
+| **Checksums** | [`SHA256SUMS.txt`](https://github.com/hazemezz123/NetWatch/releases/download/v1.0.0/SHA256SUMS.txt) | SHA-256 hashes for both files. |
 
 **Needs:** 64-bit Windows 10 or 11, the WebView2 Runtime, and Administrator rights for live capture.
 
