@@ -1,0 +1,21 @@
+[package]
+name = "monitor-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+dashmap.workspace = true
+ferrisetw.workspace = true
+png.workspace = true
+rusqlite.workspace = true
+sysinfo.workspace = true
+thiserror.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

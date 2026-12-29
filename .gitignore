@@ -1,0 +1,20 @@
+# Rust / Cargo build artifacts
+target/
+**/*.rs.bk
+
+# Tauri generated schemas (recreated by tauri-build)
+apps/netwatch-ui/src-tauri/gen/
+
+# Frontend dependencies and build output
+apps/netwatch-ui/node_modules/
+apps/netwatch-ui/dist/
+
+# Editor / OS / logs
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
+
+# Local release staging
+release-assets/
