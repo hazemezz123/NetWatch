@@ -243,12 +243,12 @@ NetWatch is local-first. The application does not include telemetry, analytics, 
 ## Architecture
 
 ```mermaid
-flowchart LR
+flowchart TB
     ETW["Kernel-Network ETW"] --> CORE["monitor-core"]
     CORE -->|"1 s snapshots"| UI["Desktop UI"]
     CORE -->|"15 s + final flush"| DB[("SQLite usage.db")]
-    CORE -->|"live table"| CLI["monitor-cli"]
     DB -->|"history queries"| UI
+    CORE -->|"live table"| CLI["monitor-cli"]
     DB -->|"history queries"| CLI
 ```
 
