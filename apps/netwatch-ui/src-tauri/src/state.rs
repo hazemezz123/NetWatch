@@ -94,12 +94,33 @@ impl AppState {
     }
 
     pub(crate) fn status(&self) -> AppStatusDto {
-        let is_live = lock(&self.monitor).is_some();
+        let (is_live, vpn_adapters) = {
+            let guard = lock(&self.monitor);
+            match guard.as_ref() {
+                Some(monitor) => (true, monitor.vpn_adapters()),
+                None => (false, Vec::new()),
+            }
+        };
         AppStatusDto {
             is_live,
             live_error: lock(&self.live_error).clone(),
             speed_history: self.speed_history(),
+            vpn_active: !vpn_adapters.is_empty(),
+            vpn_adapters,
         }
+    }
+
+    /// Whether VPN adapters are active plus their friendly names.
+    pub(crate) fn vpn_status(&self) -> (bool, Vec<String>) {
+        let adapters = {
+            let guard = lock(&self.monitor);
+            guard
+                .as_ref()
+                .map(NetworkMonitor::vpn_adapters)
+                .unwrap_or_default()
+        };
+        let active = !adapters.is_empty();
+        (active, adapters)
     }
 
     /// One consistent snapshot of live per-app counters, or empty when not live.
@@ -229,8 +250,12 @@ mod tests {
             internet_tx_bytes: 0,
             local_rx_bytes: local_rx,
             local_tx_bytes: local_tx,
+            vpn_rx_bytes: 0,
+            vpn_tx_bytes: 0,
             rx_speed_bps: rx_speed,
             tx_speed_bps: tx_speed,
+            vpn_rx_speed_bps: 0.0,
+            vpn_tx_speed_bps: 0.0,
         }
     }
 
@@ -243,8 +268,27 @@ mod tests {
         assert!(!status.is_live);
         assert_eq!(status.live_error.as_deref(), Some(reason));
         assert!(status.speed_history.is_empty());
+        assert!(!status.vpn_active);
+        assert!(status.vpn_adapters.is_empty());
+        assert_eq!(state.vpn_status(), (false, Vec::new()));
         assert!(state.live_snapshot().is_empty());
         assert!(!state.quitting.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn tick_accumulator_sums_only_direct_internet_speeds_not_vpn() {
+        let mut acc = TickAccumulator::new();
+        let mut with_vpn = snap(100.0, 20.0, 0, 0);
+        with_vpn.internet_rx_bytes = 100;
+        with_vpn.vpn_rx_bytes = 500;
+        with_vpn.vpn_rx_speed_bps = 400.0;
+        with_vpn.vpn_tx_speed_bps = 50.0;
+
+        let point = acc.next_point(&[with_vpn], 1_000);
+        assert_eq!(point.internet_rx_bps, 100.0);
+        assert_eq!(point.internet_tx_bps, 20.0);
+        assert_eq!(point.local_rx_bps, 0.0);
+        assert_eq!(point.local_tx_bps, 0.0);
     }
 
     #[test]

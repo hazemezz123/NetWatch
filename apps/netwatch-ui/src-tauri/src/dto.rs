@@ -23,6 +23,10 @@ pub struct AppStatusDto {
     pub live_error: Option<String>,
     /// Rolling window of up to 60 recent speed samples.
     pub speed_history: Vec<SpeedPoint>,
+    /// True when at least one active VPN adapter was detected.
+    pub vpn_active: bool,
+    /// Friendly names of active VPN adapters.
+    pub vpn_adapters: Vec<String>,
 }
 
 /// Per-application live counters and speeds, mirroring `AppTrafficSnapshot`.
@@ -34,8 +38,12 @@ pub struct AppTrafficSnapshotDto {
     pub internet_tx_bytes: u64,
     pub local_rx_bytes: u64,
     pub local_tx_bytes: u64,
+    pub vpn_rx_bytes: u64,
+    pub vpn_tx_bytes: u64,
     pub rx_speed_bps: f64,
     pub tx_speed_bps: f64,
+    pub vpn_rx_speed_bps: f64,
+    pub vpn_tx_speed_bps: f64,
 }
 
 impl From<&AppTrafficSnapshot> for AppTrafficSnapshotDto {
@@ -47,8 +55,12 @@ impl From<&AppTrafficSnapshot> for AppTrafficSnapshotDto {
             internet_tx_bytes: snapshot.internet_tx_bytes,
             local_rx_bytes: snapshot.local_rx_bytes,
             local_tx_bytes: snapshot.local_tx_bytes,
+            vpn_rx_bytes: snapshot.vpn_rx_bytes,
+            vpn_tx_bytes: snapshot.vpn_tx_bytes,
             rx_speed_bps: snapshot.rx_speed_bps,
             tx_speed_bps: snapshot.tx_speed_bps,
+            vpn_rx_speed_bps: snapshot.vpn_rx_speed_bps,
+            vpn_tx_speed_bps: snapshot.vpn_tx_speed_bps,
         }
     }
 }
@@ -64,6 +76,8 @@ pub struct AppUsageRecordDto {
     pub internet_tx: u64,
     pub local_rx: u64,
     pub local_tx: u64,
+    pub vpn_rx: u64,
+    pub vpn_tx: u64,
 }
 
 impl From<&AppUsageRecord> for AppUsageRecordDto {
@@ -77,6 +91,8 @@ impl From<&AppUsageRecord> for AppUsageRecordDto {
             internet_tx: record.internet_tx,
             local_rx: record.local_rx,
             local_tx: record.local_tx,
+            vpn_rx: record.vpn_rx,
+            vpn_tx: record.vpn_tx,
         }
     }
 }
@@ -89,6 +105,8 @@ pub struct TimelineBucketDto {
     pub internet_tx: u64,
     pub local_rx: u64,
     pub local_tx: u64,
+    pub vpn_rx: u64,
+    pub vpn_tx: u64,
 }
 
 impl From<&TimelineBucket> for TimelineBucketDto {
@@ -99,6 +117,8 @@ impl From<&TimelineBucket> for TimelineBucketDto {
             internet_tx: bucket.internet_tx,
             local_rx: bucket.local_rx,
             local_tx: bucket.local_tx,
+            vpn_rx: bucket.vpn_rx,
+            vpn_tx: bucket.vpn_tx,
         }
     }
 }
@@ -121,6 +141,10 @@ pub struct SettingsDto {
 pub struct TrafficTickPayload {
     pub apps: Vec<AppTrafficSnapshotDto>,
     pub point: SpeedPoint,
+    /// True when at least one active VPN adapter was detected.
+    pub vpn_active: bool,
+    /// Friendly names of active VPN adapters.
+    pub vpn_adapters: Vec<String>,
 }
 
 /// Map a `--history`-style range string to a `TimeRange`.
@@ -193,8 +217,12 @@ mod tests {
             internet_tx_bytes: 20,
             local_rx_bytes: 7,
             local_tx_bytes: 3,
+            vpn_rx_bytes: 400,
+            vpn_tx_bytes: 80,
             rx_speed_bps: 12.5,
             tx_speed_bps: 2.25,
+            vpn_rx_speed_bps: 50.0,
+            vpn_tx_speed_bps: 10.5,
         };
         assert_eq!(
             AppTrafficSnapshotDto::from(&snap),
@@ -205,8 +233,12 @@ mod tests {
                 internet_tx_bytes: 20,
                 local_rx_bytes: 7,
                 local_tx_bytes: 3,
+                vpn_rx_bytes: 400,
+                vpn_tx_bytes: 80,
                 rx_speed_bps: 12.5,
                 tx_speed_bps: 2.25,
+                vpn_rx_speed_bps: 50.0,
+                vpn_tx_speed_bps: 10.5,
             }
         );
     }
@@ -222,6 +254,8 @@ mod tests {
             internet_tx: 20,
             local_rx: 30,
             local_tx: 40,
+            vpn_rx: 50,
+            vpn_tx: 60,
         };
         assert_eq!(
             AppUsageRecordDto::from(&record),
@@ -234,6 +268,8 @@ mod tests {
                 internet_tx: 20,
                 local_rx: 30,
                 local_tx: 40,
+                vpn_rx: 50,
+                vpn_tx: 60,
             }
         );
 
@@ -243,6 +279,8 @@ mod tests {
             internet_tx: 2,
             local_rx: 3,
             local_tx: 4,
+            vpn_rx: 5,
+            vpn_tx: 6,
         };
         assert_eq!(
             TimelineBucketDto::from(&bucket),
@@ -252,6 +290,8 @@ mod tests {
                 internet_tx: 2,
                 local_rx: 3,
                 local_tx: 4,
+                vpn_rx: 5,
+                vpn_tx: 6,
             }
         );
     }
@@ -280,16 +320,47 @@ mod tests {
                 internet_tx_bytes: 4,
                 local_rx_bytes: 3,
                 local_tx_bytes: 2,
+                vpn_rx_bytes: 50,
+                vpn_tx_bytes: 40,
                 rx_speed_bps: 1.0,
                 tx_speed_bps: 0.5,
+                vpn_rx_speed_bps: 2.0,
+                vpn_tx_speed_bps: 1.5,
             }],
             point,
+            vpn_active: true,
+            vpn_adapters: vec!["WireGuard Tunnel".to_string()],
         };
         let payload = serde_json::to_value(&payload).expect("serialize tick payload");
         assert_eq!(payload["apps"][0]["app_name"], "app.exe");
         assert_eq!(payload["apps"][0]["exe_path"], r"c:\apps\app.exe");
         assert_eq!(payload["apps"][0]["rx_speed_bps"], 1.0);
+        assert_eq!(payload["apps"][0]["vpn_rx_bytes"], 50);
+        assert_eq!(payload["apps"][0]["vpn_tx_bytes"], 40);
+        assert_eq!(payload["apps"][0]["vpn_rx_speed_bps"], 2.0);
+        assert_eq!(payload["apps"][0]["vpn_tx_speed_bps"], 1.5);
         assert_eq!(payload["point"]["internet_rx_bps"], 1_000.5);
+        assert_eq!(payload["vpn_active"], true);
+        assert_eq!(payload["vpn_adapters"][0], "WireGuard Tunnel");
+        // SpeedPoint stays direct-Internet-only (no VPN fields).
+        let point_keys: Vec<&String> = value.as_object().unwrap().keys().collect();
+        assert_eq!(point_keys.len(), 5);
+    }
+
+    #[test]
+    fn app_status_dto_serializes_vpn_fields() {
+        let dto = AppStatusDto {
+            is_live: true,
+            live_error: None,
+            speed_history: Vec::new(),
+            vpn_active: true,
+            vpn_adapters: vec!["Tailscale".to_string(), "WireGuard".to_string()],
+        };
+        let value = serde_json::to_value(&dto).expect("serialize status");
+        assert_eq!(value["is_live"], true);
+        assert_eq!(value["vpn_active"], true);
+        assert_eq!(value["vpn_adapters"][0], "Tailscale");
+        assert_eq!(value["vpn_adapters"][1], "WireGuard");
     }
 
     #[test]

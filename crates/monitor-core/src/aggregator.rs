@@ -32,10 +32,18 @@ pub struct AppTrafficSnapshot {
     pub local_rx_bytes: u64,
     /// Cumulative local/LAN bytes sent.
     pub local_tx_bytes: u64,
+    /// Cumulative VPN-tunneled bytes received.
+    pub vpn_rx_bytes: u64,
+    /// Cumulative VPN-tunneled bytes sent.
+    pub vpn_tx_bytes: u64,
     /// Internet download speed over the last snapshot interval, in bytes per second.
     pub rx_speed_bps: f64,
     /// Internet upload speed over the last snapshot interval, in bytes per second.
     pub tx_speed_bps: f64,
+    /// VPN-tunneled download speed over the last snapshot interval, in bytes per second.
+    pub vpn_rx_speed_bps: f64,
+    /// VPN-tunneled upload speed over the last snapshot interval, in bytes per second.
+    pub vpn_tx_speed_bps: f64,
 }
 
 impl AppTrafficSnapshot {
@@ -50,9 +58,31 @@ impl AppTrafficSnapshot {
         self.local_rx_bytes.saturating_add(self.local_tx_bytes)
     }
 
+    /// Cumulative VPN-tunneled bytes in both directions.
+    pub fn total_vpn_bytes(&self) -> u64 {
+        self.vpn_rx_bytes.saturating_add(self.vpn_tx_bytes)
+    }
+
+    /// Cumulative external (direct Internet + VPN-tunneled) bytes.
+    pub fn total_external_bytes(&self) -> u64 {
+        self.total_internet_bytes()
+            .saturating_add(self.total_vpn_bytes())
+    }
+
     /// Combined Internet speed over the last interval, in bytes per second.
     pub fn total_internet_speed_bps(&self) -> f64 {
         self.rx_speed_bps + self.tx_speed_bps
+    }
+
+    /// Combined VPN-tunneled speed over the last interval, in bytes per second.
+    pub fn total_vpn_speed_bps(&self) -> f64 {
+        self.vpn_rx_speed_bps + self.vpn_tx_speed_bps
+    }
+
+    /// Combined external (direct Internet + VPN-tunneled) speed over the last
+    /// interval, in bytes per second.
+    pub fn total_external_speed_bps(&self) -> f64 {
+        self.total_internet_speed_bps() + self.total_vpn_speed_bps()
     }
 }
 
@@ -69,11 +99,18 @@ pub(crate) struct AppDelta {
     pub(crate) internet_tx: u64,
     pub(crate) local_rx: u64,
     pub(crate) local_tx: u64,
+    pub(crate) vpn_rx: u64,
+    pub(crate) vpn_tx: u64,
 }
 
 impl AppDelta {
     fn is_empty(&self) -> bool {
-        self.internet_rx == 0 && self.internet_tx == 0 && self.local_rx == 0 && self.local_tx == 0
+        self.internet_rx == 0
+            && self.internet_tx == 0
+            && self.local_rx == 0
+            && self.local_tx == 0
+            && self.vpn_rx == 0
+            && self.vpn_tx == 0
     }
 }
 
@@ -83,11 +120,15 @@ struct AppCounters {
     internet_tx: AtomicU64,
     local_rx: AtomicU64,
     local_tx: AtomicU64,
+    vpn_rx: AtomicU64,
+    vpn_tx: AtomicU64,
     // Pending deltas since the last drain; reset by `drain_deltas` for persistence.
     pending_internet_rx: AtomicU64,
     pending_internet_tx: AtomicU64,
     pending_local_rx: AtomicU64,
     pending_local_tx: AtomicU64,
+    pending_vpn_rx: AtomicU64,
+    pending_vpn_tx: AtomicU64,
 }
 
 impl AppCounters {
@@ -98,18 +139,23 @@ impl AppCounters {
             internet_tx: AtomicU64::new(0),
             local_rx: AtomicU64::new(0),
             local_tx: AtomicU64::new(0),
+            vpn_rx: AtomicU64::new(0),
+            vpn_tx: AtomicU64::new(0),
             pending_internet_rx: AtomicU64::new(0),
             pending_internet_tx: AtomicU64::new(0),
             pending_local_rx: AtomicU64::new(0),
             pending_local_tx: AtomicU64::new(0),
+            pending_vpn_rx: AtomicU64::new(0),
+            pending_vpn_tx: AtomicU64::new(0),
         }
     }
 }
 
 struct TickState {
     at: Instant,
-    /// Cumulative (internet_rx, internet_tx) per app at the previous snapshot.
-    prev: HashMap<String, (u64, u64)>,
+    /// Cumulative (internet_rx, internet_tx, vpn_rx, vpn_tx) per app at the
+    /// previous snapshot.
+    prev: HashMap<String, (u64, u64, u64, u64)>,
 }
 
 /// Accumulates traffic per executable path and derives interval speeds.
@@ -158,6 +204,8 @@ impl TrafficAggregator {
             }
             (TrafficScope::Local, Direction::Receive) => (&entry.local_rx, &entry.pending_local_rx),
             (TrafficScope::Local, Direction::Send) => (&entry.local_tx, &entry.pending_local_tx),
+            (TrafficScope::Tunneled, Direction::Receive) => (&entry.vpn_rx, &entry.pending_vpn_rx),
+            (TrafficScope::Tunneled, Direction::Send) => (&entry.vpn_tx, &entry.pending_vpn_tx),
         };
         counter.fetch_add(bytes, Ordering::Relaxed);
         pending.fetch_add(bytes, Ordering::Relaxed);
@@ -179,6 +227,8 @@ impl TrafficAggregator {
                 internet_tx: entry.pending_internet_tx.swap(0, Ordering::Relaxed),
                 local_rx: entry.pending_local_rx.swap(0, Ordering::Relaxed),
                 local_tx: entry.pending_local_tx.swap(0, Ordering::Relaxed),
+                vpn_rx: entry.pending_vpn_rx.swap(0, Ordering::Relaxed),
+                vpn_tx: entry.pending_vpn_tx.swap(0, Ordering::Relaxed),
             };
             if !delta.is_empty() {
                 deltas.push(delta);
@@ -209,6 +259,12 @@ impl TrafficAggregator {
             entry
                 .pending_local_tx
                 .fetch_add(delta.local_tx, Ordering::Relaxed);
+            entry
+                .pending_vpn_rx
+                .fetch_add(delta.vpn_rx, Ordering::Relaxed);
+            entry
+                .pending_vpn_tx
+                .fetch_add(delta.vpn_tx, Ordering::Relaxed);
         }
     }
 
@@ -227,17 +283,22 @@ impl TrafficAggregator {
             let key = entry.key().clone();
             let rx = entry.internet_rx.load(Ordering::Relaxed);
             let tx = entry.internet_tx.load(Ordering::Relaxed);
-            let (prev_rx, prev_tx) = tick.prev.get(&key).copied().unwrap_or((0, 0));
-            let (rx_speed, tx_speed) = if elapsed > 0.0 {
+            let vpn_rx = entry.vpn_rx.load(Ordering::Relaxed);
+            let vpn_tx = entry.vpn_tx.load(Ordering::Relaxed);
+            let (prev_rx, prev_tx, prev_vpn_rx, prev_vpn_tx) =
+                tick.prev.get(&key).copied().unwrap_or((0, 0, 0, 0));
+            let (rx_speed, tx_speed, vpn_rx_speed, vpn_tx_speed) = if elapsed > 0.0 {
                 (
                     rx.saturating_sub(prev_rx) as f64 / elapsed,
                     tx.saturating_sub(prev_tx) as f64 / elapsed,
+                    vpn_rx.saturating_sub(prev_vpn_rx) as f64 / elapsed,
+                    vpn_tx.saturating_sub(prev_vpn_tx) as f64 / elapsed,
                 )
             } else {
-                (0.0, 0.0)
+                (0.0, 0.0, 0.0, 0.0)
             };
 
-            next_prev.insert(key.clone(), (rx, tx));
+            next_prev.insert(key.clone(), (rx, tx, vpn_rx, vpn_tx));
             snapshots.push(AppTrafficSnapshot {
                 app_name: entry.app_name.clone(),
                 exe_path: key,
@@ -245,8 +306,12 @@ impl TrafficAggregator {
                 internet_tx_bytes: tx,
                 local_rx_bytes: entry.local_rx.load(Ordering::Relaxed),
                 local_tx_bytes: entry.local_tx.load(Ordering::Relaxed),
+                vpn_rx_bytes: vpn_rx,
+                vpn_tx_bytes: vpn_tx,
                 rx_speed_bps: rx_speed,
                 tx_speed_bps: tx_speed,
+                vpn_rx_speed_bps: vpn_rx_speed,
+                vpn_tx_speed_bps: vpn_tx_speed,
             });
         }
 
@@ -255,9 +320,9 @@ impl TrafficAggregator {
         drop(tick);
 
         snapshots.sort_by(|a, b| {
-            b.total_internet_speed_bps()
-                .total_cmp(&a.total_internet_speed_bps())
-                .then_with(|| b.total_internet_bytes().cmp(&a.total_internet_bytes()))
+            b.total_external_speed_bps()
+                .total_cmp(&a.total_external_speed_bps())
+                .then_with(|| b.total_external_bytes().cmp(&a.total_external_bytes()))
                 .then_with(|| a.exe_path.cmp(&b.exe_path))
         });
         snapshots
@@ -394,6 +459,103 @@ mod tests {
     }
 
     #[test]
+    fn record_accumulates_tunneled_bytes_and_speeds_separately() {
+        let t0 = Instant::now();
+        let agg = TrafficAggregator::with_start(t0);
+        let p = meta("chrome.exe", r"c:\apps\chrome.exe");
+
+        agg.record(&p, TrafficScope::Tunneled, Direction::Receive, 1200);
+        agg.record(&p, TrafficScope::Tunneled, Direction::Send, 300);
+        agg.record(&p, TrafficScope::Internet, Direction::Receive, 500);
+
+        let snapshots = agg.snapshot_at(t0 + Duration::from_secs(2));
+        let s = &snapshots[0];
+        assert_eq!(s.internet_rx_bytes, 500);
+        assert_eq!(s.internet_tx_bytes, 0);
+        assert_eq!(s.vpn_rx_bytes, 1200);
+        assert_eq!(s.vpn_tx_bytes, 300);
+        assert_eq!(s.vpn_rx_speed_bps, 600.0);
+        assert_eq!(s.vpn_tx_speed_bps, 150.0);
+        assert_eq!(s.total_vpn_bytes(), 1500);
+        assert_eq!(s.total_external_bytes(), 2000);
+        assert_eq!(s.total_vpn_speed_bps(), 750.0);
+        assert_eq!(s.total_external_speed_bps(), 1000.0);
+    }
+
+    #[test]
+    fn snapshot_sorts_by_combined_external_speed_then_combined_bytes_then_path() {
+        let t0 = Instant::now();
+        let agg = TrafficAggregator::with_start(t0);
+        let x = meta("x.exe", r"c:\apps\x.exe");
+        let y = meta("y.exe", r"c:\apps\y.exe");
+        let z = meta("z.exe", r"c:\apps\z.exe");
+
+        // y has slower direct traffic than x, but tunneled speed makes it faster overall.
+        agg.record(&x, TrafficScope::Internet, Direction::Receive, 1000);
+        agg.record(&y, TrafficScope::Internet, Direction::Receive, 100);
+        agg.record(&y, TrafficScope::Tunneled, Direction::Receive, 1100);
+        // Local-only apps never count toward external ordering.
+        agg.record(&z, TrafficScope::Local, Direction::Receive, 999_999);
+
+        let snapshots = agg.snapshot_at(t0 + Duration::from_secs(1));
+        assert_eq!(
+            keys(&snapshots),
+            vec![r"c:\apps\y.exe", r"c:\apps\x.exe", r"c:\apps\z.exe"]
+        );
+
+        // Equal combined external speed (200 B/s) in the next tick: combined
+        // external bytes put y ahead because its tunneled bytes count.
+        for p in [&x, &y] {
+            agg.record(p, TrafficScope::Internet, Direction::Receive, 200);
+        }
+        let snapshots = agg.snapshot_at(t0 + Duration::from_secs(2));
+        assert_eq!(
+            keys(&snapshots),
+            vec![r"c:\apps\y.exe", r"c:\apps\x.exe", r"c:\apps\z.exe"]
+        );
+
+        // Exact ties fall back to the executable path.
+        let tie_a = meta("tie.exe", r"c:\apps\a-tie.exe");
+        let tie_b = meta("tie.exe", r"c:\apps\b-tie.exe");
+        let t1 = Instant::now();
+        let ties = TrafficAggregator::with_start(t1);
+        ties.record(&tie_b, TrafficScope::Internet, Direction::Receive, 50);
+        ties.record(&tie_a, TrafficScope::Internet, Direction::Receive, 50);
+        let snapshots = ties.snapshot_at(t1 + Duration::from_secs(1));
+        assert_eq!(
+            keys(&snapshots),
+            vec![r"c:\apps\a-tie.exe", r"c:\apps\b-tie.exe"]
+        );
+    }
+
+    #[test]
+    fn drain_and_restore_include_vpn_pending_counters() {
+        let agg = TrafficAggregator::new();
+        let p = meta("vpn.exe", r"c:\apps\vpn.exe");
+
+        agg.record(&p, TrafficScope::Internet, Direction::Receive, 10);
+        agg.record(&p, TrafficScope::Tunneled, Direction::Receive, 40);
+        agg.record(&p, TrafficScope::Tunneled, Direction::Send, 20);
+
+        let drained = agg.drain_deltas();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].internet_rx, 10);
+        assert_eq!(drained[0].vpn_rx, 40);
+        assert_eq!(drained[0].vpn_tx, 20);
+        assert!(agg.drain_deltas().is_empty());
+
+        agg.restore_pending(&drained);
+        assert_eq!(agg.drain_deltas(), drained);
+        assert!(agg.drain_deltas().is_empty());
+
+        // Restoring pending bytes must not change live session totals.
+        let snapshot = &agg.snapshot()[0];
+        assert_eq!(snapshot.internet_rx_bytes, 10);
+        assert_eq!(snapshot.vpn_rx_bytes, 40);
+        assert_eq!(snapshot.vpn_tx_bytes, 20);
+    }
+
+    #[test]
     fn drain_deltas_returns_new_traffic_without_resetting_session_totals() {
         let agg = TrafficAggregator::new();
         let p = meta("chrome.exe", r"c:\apps\chrome.exe");
@@ -415,6 +577,8 @@ mod tests {
                 internet_tx: 40,
                 local_rx: 30,
                 local_tx: 10,
+                vpn_rx: 0,
+                vpn_tx: 0,
             }
         );
 

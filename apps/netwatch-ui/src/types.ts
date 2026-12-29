@@ -12,6 +12,8 @@ export interface AppStatus {
   is_live: boolean;
   live_error: string | null;
   speed_history: SpeedPoint[];
+  vpn_active: boolean;
+  vpn_adapters: string[];
 }
 
 export interface Settings {
@@ -28,13 +30,19 @@ export interface LiveAppSnapshot {
   internet_tx_bytes: number;
   local_rx_bytes: number;
   local_tx_bytes: number;
+  vpn_rx_bytes: number;
+  vpn_tx_bytes: number;
   rx_speed_bps: number;
   tx_speed_bps: number;
+  vpn_rx_speed_bps: number;
+  vpn_tx_speed_bps: number;
 }
 
 export interface TrafficTickPayload {
   apps: LiveAppSnapshot[];
   point: SpeedPoint;
+  vpn_active: boolean;
+  vpn_adapters: string[];
 }
 
 export interface HistoryAppRecord {
@@ -46,6 +54,8 @@ export interface HistoryAppRecord {
   internet_tx: number;
   local_rx: number;
   local_tx: number;
+  vpn_rx: number;
+  vpn_tx: number;
 }
 
 export interface TimelineBucket {
@@ -54,6 +64,8 @@ export interface TimelineBucket {
   internet_tx: number;
   local_rx: number;
   local_tx: number;
+  vpn_rx: number;
+  vpn_tx: number;
 }
 
 export type HistoryRange = "today" | "7d" | "30d" | "all";

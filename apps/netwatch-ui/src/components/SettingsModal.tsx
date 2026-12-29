@@ -365,7 +365,7 @@ export function SettingsModal({
             </div>
 
             <div className="flex items-center justify-between gap-3 border-t border-hairline px-5 py-3.5">
-              <span className="text-[11px] text-muted">NetWatch 1.0.0</span>
+              <span className="text-[11px] text-muted">NetWatch 1.1.0</span>
               <button
                 type="button"
                 onClick={onClose}

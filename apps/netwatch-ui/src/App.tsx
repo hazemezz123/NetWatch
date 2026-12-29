@@ -117,6 +117,15 @@ export default function App() {
 
     void onTrafficTick((payload) => {
       setLiveApps(payload.apps);
+      setStatus((previous) =>
+        previous
+          ? {
+              ...previous,
+              vpn_active: payload.vpn_active,
+              vpn_adapters: payload.vpn_adapters,
+            }
+          : previous,
+      );
       setLivePoints((previous) => {
         const next = [...previous, payload.point];
         return next.length > LIVE_WINDOW_SECONDS

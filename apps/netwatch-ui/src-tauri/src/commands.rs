@@ -280,6 +280,8 @@ mod tests {
             internet_tx,
             local_rx: 20,
             local_tx: 10,
+            vpn_rx: 0,
+            vpn_tx: 0,
         }
     }
 
@@ -298,6 +300,8 @@ mod tests {
             internet_tx,
             local_rx,
             local_tx,
+            vpn_rx: 0,
+            vpn_tx: 0,
         }
     }
 
@@ -344,6 +348,8 @@ mod tests {
             internet_tx: 500,
             local_rx: 20,
             local_tx: 10,
+            vpn_rx: 0,
+            vpn_tx: 0,
         };
         let old_bucket = TimelineBucketDto {
             bucket_ts: seeded.bucket_old,
@@ -351,6 +357,8 @@ mod tests {
             internet_tx: 777,
             local_rx: 5,
             local_tx: 6,
+            vpn_rx: 0,
+            vpn_tx: 0,
         };
 
         assert_eq!(
@@ -368,6 +376,59 @@ mod tests {
         assert_eq!(
             history_timeline_for_range(store, "all").unwrap(),
             vec![old_bucket, now_bucket]
+        );
+    }
+
+    #[test]
+    fn history_queries_return_vpn_fields_and_sort_by_combined_external_bytes() {
+        let guard = TempDirGuard::new("vpn-history");
+        let path = guard.db_path();
+        let store = HistoryStore::open(&path).expect("open history store");
+        let now = Utc::now().timestamp();
+        let bucket_now = now - now.rem_euclid(3_600);
+        let seed = Connection::open(&path).expect("open seed connection");
+        for (id, key, name) in [
+            (1, r"c:\apps\direct.exe", "direct.exe"),
+            (2, r"c:\apps\tunnel.exe", "tunnel.exe"),
+        ] {
+            seed.execute(
+                "INSERT INTO apps (id, exe_key, display_name, exe_path, first_seen_ts, last_seen_ts)
+                 VALUES (?1, ?2, ?3, ?2, ?4, ?4)",
+                params![id, key, name, now],
+            )
+            .unwrap();
+        }
+        // direct.exe has 1100 external bytes; tunnel.exe has 150 direct + 2000 VPN = 2150.
+        seed.execute(
+            "INSERT INTO usage_hourly
+                 (app_id, bucket_ts, internet_rx, internet_tx, local_rx, local_tx, vpn_rx, vpn_tx)
+             VALUES (1, ?1, 1000, 100, 0, 0, 0, 0),
+                    (2, ?1, 100, 50, 0, 0, 1500, 500)",
+            params![bucket_now],
+        )
+        .unwrap();
+        drop(seed);
+
+        let apps = history_apps_for_range(&store, "today").unwrap();
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].exe_key, r"c:\apps\tunnel.exe");
+        assert_eq!((apps[0].internet_rx, apps[0].internet_tx), (100, 50));
+        assert_eq!((apps[0].vpn_rx, apps[0].vpn_tx), (1500, 500));
+        assert_eq!(apps[1].exe_key, r"c:\apps\direct.exe");
+        assert_eq!((apps[1].vpn_rx, apps[1].vpn_tx), (0, 0));
+
+        let timeline = history_timeline_for_range(&store, "today").unwrap();
+        assert_eq!(
+            timeline,
+            vec![TimelineBucketDto {
+                bucket_ts: bucket_now,
+                internet_rx: 1100,
+                internet_tx: 150,
+                local_rx: 0,
+                local_tx: 0,
+                vpn_rx: 1500,
+                vpn_tx: 500,
+            }]
         );
     }
 

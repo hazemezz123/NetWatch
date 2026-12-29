@@ -16,5 +16,6 @@ apps/netwatch-ui/dist/
 Thumbs.db
 *.log
 
-# Local release staging
+# Local release staging and signing keys
 release-assets/
+*.key

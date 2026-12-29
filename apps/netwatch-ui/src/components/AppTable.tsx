@@ -1,8 +1,12 @@
 import { useAppIcons } from "../hooks/useAppIcons";
 import { formatBytes, formatCount, formatSpeed } from "../lib/format";
 import {
+  hasVpnTraffic,
+  shareBarPercent,
+  totalExternal,
   totalInternet,
   totalLocal,
+  totalVpn,
   type AppRow,
   type SortState,
   type SortableColumn,
@@ -176,7 +180,11 @@ export function AppTable({
           <tbody className={loading ? "opacity-60 transition-opacity" : "transition-opacity"}>
             {visibleRows.map((row) => {
               const share = shares.get(row.key) ?? 0;
-              const sharePercent = share > 0 ? Math.max(share * 100, 3) : 0;
+              const sharePercent = shareBarPercent(share);
+              const directTotal = totalInternet(row);
+              const vpnTotal = totalVpn(row);
+              const externalTotal = totalExternal(row);
+              const totalTooltip = `Total Internet: ${formatBytes(externalTotal)}\nDirect: ${formatBytes(directTotal)}\nVia VPN: ${formatBytes(vpnTotal)}`;
               return (
                 <tr
                   key={row.key}
@@ -186,18 +194,33 @@ export function AppTable({
                     <div className="flex min-w-0 items-center gap-2.5">
                       <AppIcon name={row.name} dataUri={iconFor(row.key)} />
                       <span className="truncate text-[13px] font-medium text-ink">{row.name}</span>
+                      {hasVpnTraffic(row) ? (
+                        <span
+                          title="Includes traffic tunneled through a VPN adapter"
+                          className="inline-flex shrink-0 items-center rounded border border-sky-400/25 bg-sky-400/[0.08] px-1.5 py-px text-[10px] font-medium uppercase tracking-[0.06em] text-sky-300"
+                        >
+                          VPN
+                        </span>
+                      ) : null}
                     </div>
                   </td>
                   <td className="whitespace-nowrap px-4 py-2.5 text-right text-[12.5px] text-slate-200 tabular-nums">
-                    {mode === "live" ? formatSpeed(row.rxSpeedBps) : formatBytes(row.internetRx)}
+                    {mode === "live"
+                      ? formatSpeed(row.rxSpeedBps + row.vpnRxSpeedBps)
+                      : formatBytes(row.internetRx + row.vpnRx)}
                   </td>
                   <td className="whitespace-nowrap px-4 py-2.5 text-right text-[12.5px] text-slate-200 tabular-nums">
-                    {mode === "live" ? formatSpeed(row.txSpeedBps) : formatBytes(row.internetTx)}
+                    {mode === "live"
+                      ? formatSpeed(row.txSpeedBps + row.vpnTxSpeedBps)
+                      : formatBytes(row.internetTx + row.vpnTx)}
                   </td>
                   <td className="whitespace-nowrap px-4 py-2.5 text-right">
                     <div className="flex flex-col items-end gap-1">
-                      <span className="text-[12.5px] font-medium text-ink tabular-nums">
-                        {formatBytes(totalInternet(row))}
+                      <span
+                        className="text-[12.5px] font-medium text-ink tabular-nums"
+                        title={totalTooltip}
+                      >
+                        {formatBytes(externalTotal)}
                       </span>
                       <span
                         aria-hidden="true"
@@ -246,6 +269,10 @@ export function AppTable({
           </tbody>
         </table>
       </div>
+      <p className="border-t border-hairline px-5 py-2.5 text-[11px] leading-4 text-muted">
+        App rows combine direct and VPN-tunneled traffic. Dashboard totals, charts, and the tray
+        tooltip count direct Internet only so encapsulated VPN traffic is not counted twice.
+      </p>
     </section>
   );
 }

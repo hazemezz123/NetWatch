@@ -276,9 +276,12 @@ fn tick_once(app: &AppHandle, accumulator: &mut TickAccumulator) {
         return;
     }
 
+    let (vpn_active, vpn_adapters) = state.vpn_status();
     let payload = TrafficTickPayload {
         apps: snapshots.iter().map(AppTrafficSnapshotDto::from).collect(),
         point,
+        vpn_active,
+        vpn_adapters,
     };
     if let Err(err) = app.emit(TRAFFIC_TICK_EVENT, payload) {
         eprintln!("netwatch-ui: failed to emit {TRAFFIC_TICK_EVENT}: {err}");

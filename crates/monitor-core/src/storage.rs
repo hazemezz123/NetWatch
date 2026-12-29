@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS usage_hourly (
     internet_tx INTEGER NOT NULL DEFAULT 0,
     local_rx    INTEGER NOT NULL DEFAULT 0,
     local_tx    INTEGER NOT NULL DEFAULT 0,
+    vpn_rx      INTEGER NOT NULL DEFAULT 0,
+    vpn_tx      INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (app_id, bucket_ts)
 );
 
@@ -129,6 +131,10 @@ pub struct AppUsageRecord {
     pub local_rx: u64,
     /// Local/LAN bytes sent in the range.
     pub local_tx: u64,
+    /// VPN-tunneled bytes received in the range.
+    pub vpn_rx: u64,
+    /// VPN-tunneled bytes sent in the range.
+    pub vpn_tx: u64,
 }
 
 impl AppUsageRecord {
@@ -140,6 +146,17 @@ impl AppUsageRecord {
     /// Total local/LAN bytes (received + sent) in the range.
     pub fn total_local_bytes(&self) -> u64 {
         self.local_rx.saturating_add(self.local_tx)
+    }
+
+    /// Total VPN-tunneled bytes (received + sent) in the range.
+    pub fn total_vpn_bytes(&self) -> u64 {
+        self.vpn_rx.saturating_add(self.vpn_tx)
+    }
+
+    /// Total external (direct Internet + VPN-tunneled) bytes in the range.
+    pub fn total_external_bytes(&self) -> u64 {
+        self.total_internet_bytes()
+            .saturating_add(self.total_vpn_bytes())
     }
 }
 
@@ -156,6 +173,10 @@ pub struct TimelineBucket {
     pub local_rx: u64,
     /// Local/LAN bytes sent during the hour.
     pub local_tx: u64,
+    /// VPN-tunneled bytes received during the hour.
+    pub vpn_rx: u64,
+    /// VPN-tunneled bytes sent during the hour.
+    pub vpn_tx: u64,
 }
 
 impl TimelineBucket {
@@ -167,6 +188,17 @@ impl TimelineBucket {
     /// Total local/LAN bytes (received + sent) in this bucket.
     pub fn total_local_bytes(&self) -> u64 {
         self.local_rx.saturating_add(self.local_tx)
+    }
+
+    /// Total VPN-tunneled bytes (received + sent) in this bucket.
+    pub fn total_vpn_bytes(&self) -> u64 {
+        self.vpn_rx.saturating_add(self.vpn_tx)
+    }
+
+    /// Total external (direct Internet + VPN-tunneled) bytes in this bucket.
+    pub fn total_external_bytes(&self) -> u64 {
+        self.total_internet_bytes()
+            .saturating_add(self.total_vpn_bytes())
     }
 }
 
@@ -256,6 +288,29 @@ impl HistoryStore {
         self.conn.pragma_update(None, "synchronous", "NORMAL")?;
         self.conn.pragma_update(None, "foreign_keys", "ON")?;
         self.conn.execute_batch(SCHEMA_SQL)?;
+        self.migrate_usage_hourly_vpn_columns()?;
+        Ok(())
+    }
+
+    /// Non-destructively add the v1.1.0 `vpn_rx`/`vpn_tx` columns to databases
+    /// created by v1.0.0, preserving every existing row.
+    fn migrate_usage_hourly_vpn_columns(&self) -> Result<(), StorageError> {
+        let mut stmt = self.conn.prepare("PRAGMA table_info(usage_hourly)")?;
+        let columns: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+
+        for column in ["vpn_rx", "vpn_tx"] {
+            if !columns.iter().any(|existing| existing == column) {
+                self.conn.execute(
+                    &format!(
+                        "ALTER TABLE usage_hourly ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
+                    ),
+                    [],
+                )?;
+            }
+        }
         Ok(())
     }
 
@@ -316,13 +371,15 @@ impl HistoryStore {
 
             tx.execute(
                 "INSERT INTO usage_hourly
-                     (app_id, bucket_ts, internet_rx, internet_tx, local_rx, local_tx)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     (app_id, bucket_ts, internet_rx, internet_tx, local_rx, local_tx, vpn_rx, vpn_tx)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(app_id, bucket_ts) DO UPDATE SET
                      internet_rx = internet_rx + excluded.internet_rx,
                      internet_tx = internet_tx + excluded.internet_tx,
                      local_rx    = local_rx + excluded.local_rx,
-                     local_tx    = local_tx + excluded.local_tx",
+                     local_tx    = local_tx + excluded.local_tx,
+                     vpn_rx      = vpn_rx + excluded.vpn_rx,
+                     vpn_tx      = vpn_tx + excluded.vpn_tx",
                 params![
                     app_id,
                     bucket_ts,
@@ -330,6 +387,8 @@ impl HistoryStore {
                     to_i64(delta.internet_tx),
                     to_i64(delta.local_rx),
                     to_i64(delta.local_tx),
+                    to_i64(delta.vpn_rx),
+                    to_i64(delta.vpn_tx),
                 ],
             )?;
         }
@@ -338,7 +397,8 @@ impl HistoryStore {
         Ok(())
     }
 
-    /// Per-app usage totals for `range`, sorted by total Internet bytes descending.
+    /// Per-app usage totals for `range`, sorted by combined external (direct
+    /// Internet + VPN-tunneled) bytes descending.
     pub fn query_app_usage(&self, range: TimeRange) -> Result<Vec<AppUsageRecord>, StorageError> {
         self.query_app_usage_at(range, Local::now())
     }
@@ -357,14 +417,18 @@ impl HistoryStore {
                     SUM(u.internet_rx),
                     SUM(u.internet_tx),
                     SUM(u.local_rx),
-                    SUM(u.local_tx)
+                    SUM(u.local_tx),
+                    SUM(u.vpn_rx),
+                    SUM(u.vpn_tx)
              FROM apps a
              JOIN usage_hourly u ON u.app_id = a.id
              WHERE u.bucket_ts >= ?1 AND u.bucket_ts <= ?2
              GROUP BY a.id
              HAVING SUM(u.internet_rx) + SUM(u.internet_tx)
-                    + SUM(u.local_rx) + SUM(u.local_tx) > 0
-             ORDER BY SUM(u.internet_rx) + SUM(u.internet_tx) DESC,
+                    + SUM(u.local_rx) + SUM(u.local_tx)
+                    + SUM(u.vpn_rx) + SUM(u.vpn_tx) > 0
+             ORDER BY SUM(u.internet_rx) + SUM(u.internet_tx)
+                      + SUM(u.vpn_rx) + SUM(u.vpn_tx) DESC,
                       SUM(u.local_rx) + SUM(u.local_tx) DESC,
                       a.display_name COLLATE NOCASE ASC,
                       a.exe_key ASC",
@@ -380,6 +444,8 @@ impl HistoryStore {
                 internet_tx: read_u64(row, 5)?,
                 local_rx: read_u64(row, 6)?,
                 local_tx: read_u64(row, 7)?,
+                vpn_rx: read_u64(row, 8)?,
+                vpn_tx: read_u64(row, 9)?,
             })
         })?;
 
@@ -406,7 +472,9 @@ impl HistoryStore {
                     SUM(internet_rx),
                     SUM(internet_tx),
                     SUM(local_rx),
-                    SUM(local_tx)
+                    SUM(local_tx),
+                    SUM(vpn_rx),
+                    SUM(vpn_tx)
              FROM usage_hourly
              WHERE bucket_ts >= ?1 AND bucket_ts <= ?2
              GROUP BY bucket_ts
@@ -420,6 +488,8 @@ impl HistoryStore {
                 internet_tx: read_u64(row, 2)?,
                 local_rx: read_u64(row, 3)?,
                 local_tx: read_u64(row, 4)?,
+                vpn_rx: read_u64(row, 5)?,
+                vpn_tx: read_u64(row, 6)?,
             })
         })?;
 
@@ -510,6 +580,29 @@ mod tests {
         local_rx: u64,
         local_tx: u64,
     ) -> AppDelta {
+        delta_with_vpn(
+            key,
+            name,
+            internet_rx,
+            internet_tx,
+            local_rx,
+            local_tx,
+            0,
+            0,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn delta_with_vpn(
+        key: &str,
+        name: &str,
+        internet_rx: u64,
+        internet_tx: u64,
+        local_rx: u64,
+        local_tx: u64,
+        vpn_rx: u64,
+        vpn_tx: u64,
+    ) -> AppDelta {
         AppDelta {
             exe_key: key.to_string(),
             display_name: name.to_string(),
@@ -518,6 +611,8 @@ mod tests {
             internet_tx,
             local_rx,
             local_tx,
+            vpn_rx,
+            vpn_tx,
         }
     }
 
@@ -528,6 +623,8 @@ mod tests {
             internet_tx: 0,
             local_rx: 0,
             local_tx: 0,
+            vpn_rx: 0,
+            vpn_tx: 0,
         }
     }
 
@@ -676,6 +773,8 @@ mod tests {
                 internet_tx: 55,
                 local_rx: 11,
                 local_tx: 5,
+                vpn_rx: 0,
+                vpn_tx: 0,
             }]
         );
 
@@ -738,6 +837,223 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn flush_deltas_accumulates_vpn_counters_and_queries_include_them() {
+        let mut store = memory_store();
+        let mut icons = IconCache::new();
+        let key = r"c:\apps\vpn.exe";
+        let t1 = 1_700_000_100;
+        let t2 = t1 + 120;
+
+        store
+            .flush_deltas(
+                &[delta_with_vpn(key, "vpn.exe", 10, 2, 1, 1, 100, 20)],
+                &mut icons,
+                t1,
+            )
+            .unwrap();
+        store
+            .flush_deltas(
+                &[delta_with_vpn(key, "vpn.exe", 5, 0, 0, 0, 50, 0)],
+                &mut icons,
+                t2,
+            )
+            .unwrap();
+
+        let records = store.query_app_usage(TimeRange::AllTime).unwrap();
+        assert_eq!(records.len(), 1);
+        let rec = &records[0];
+        assert_eq!(
+            (
+                rec.internet_rx,
+                rec.internet_tx,
+                rec.local_rx,
+                rec.local_tx,
+                rec.vpn_rx,
+                rec.vpn_tx
+            ),
+            (15, 2, 1, 1, 150, 20)
+        );
+        assert_eq!(rec.total_internet_bytes(), 17);
+        assert_eq!(rec.total_vpn_bytes(), 170);
+        assert_eq!(rec.total_external_bytes(), 187);
+
+        let timeline = store.query_timeline(TimeRange::AllTime).unwrap();
+        assert_eq!(
+            timeline,
+            vec![TimelineBucket {
+                bucket_ts: hour_bucket(t1),
+                internet_rx: 15,
+                internet_tx: 2,
+                local_rx: 1,
+                local_tx: 1,
+                vpn_rx: 150,
+                vpn_tx: 20,
+            }]
+        );
+        assert_eq!(timeline[0].total_vpn_bytes(), 170);
+        assert_eq!(timeline[0].total_external_bytes(), 187);
+    }
+
+    #[test]
+    fn query_app_usage_sorts_by_combined_direct_and_vpn_bytes_descending() {
+        let mut store = memory_store();
+        let mut icons = IconCache::new();
+        let t = 1_700_000_500;
+
+        let deltas = [
+            // Direct-only app: 110 external bytes.
+            delta_with_vpn(r"c:\apps\direct.exe", "direct.exe", 100, 10, 0, 0, 0, 0),
+            // Mostly VPN app: 300 external bytes.
+            delta_with_vpn(r"c:\apps\tunnel.exe", "tunnel.exe", 50, 0, 0, 0, 200, 50),
+            // Local-heavy app with only 20 external bytes.
+            delta_with_vpn(
+                r"c:\apps\local.exe",
+                "local.exe",
+                10,
+                10,
+                9_000,
+                9_000,
+                0,
+                0,
+            ),
+        ];
+        store.flush_deltas(&deltas, &mut icons, t).unwrap();
+
+        let records = store.query_app_usage(TimeRange::AllTime).unwrap();
+        let names: Vec<&str> = records.iter().map(|r| r.display_name.as_str()).collect();
+        assert_eq!(names, vec!["tunnel.exe", "direct.exe", "local.exe"]);
+    }
+
+    #[test]
+    fn open_migrates_v1_0_0_database_without_losing_rows() {
+        let guard = TempDirGuard::new("migrate");
+        let db_path = guard.db_path();
+        fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+
+        // Build a v1.0.0 schema database by hand: no vpn_rx/vpn_tx columns.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE apps (
+                     id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                     exe_key       TEXT NOT NULL UNIQUE,
+                     display_name  TEXT NOT NULL,
+                     exe_path      TEXT NOT NULL,
+                     icon_png      BLOB,
+                     first_seen_ts INTEGER NOT NULL,
+                     last_seen_ts  INTEGER NOT NULL
+                 );
+                 CREATE TABLE usage_hourly (
+                     app_id      INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+                     bucket_ts   INTEGER NOT NULL,
+                     internet_rx INTEGER NOT NULL DEFAULT 0,
+                     internet_tx INTEGER NOT NULL DEFAULT 0,
+                     local_rx    INTEGER NOT NULL DEFAULT 0,
+                     local_tx    INTEGER NOT NULL DEFAULT 0,
+                     PRIMARY KEY (app_id, bucket_ts)
+                 );
+                 CREATE INDEX idx_usage_hourly_bucket_ts ON usage_hourly(bucket_ts);
+                 INSERT INTO apps (exe_key, display_name, exe_path, first_seen_ts, last_seen_ts)
+                 VALUES ('c:\\apps\\old.exe', 'old.exe', 'c:\\apps\\old.exe', 100, 100);
+                 INSERT INTO usage_hourly
+                     (app_id, bucket_ts, internet_rx, internet_tx, local_rx, local_tx)
+                 VALUES (1, 1699999200, 100, 20, 5, 2);",
+            )
+            .unwrap();
+        }
+
+        let mut store = HistoryStore::open(&db_path).expect("open v1.0.0 database");
+        let mut stmt = store
+            .conn
+            .prepare("PRAGMA table_info(usage_hourly)")
+            .unwrap();
+        let columns: Vec<(String, bool, Option<String>)> = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(3)? != 0,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        drop(stmt);
+        for expected in [
+            "internet_rx",
+            "internet_tx",
+            "local_rx",
+            "local_tx",
+            "vpn_rx",
+            "vpn_tx",
+        ] {
+            assert!(
+                columns.iter().any(|(name, _, _)| name == expected),
+                "missing migrated column {expected}"
+            );
+        }
+        for (name, not_null, default) in &columns {
+            if name == "vpn_rx" || name == "vpn_tx" {
+                assert!(*not_null, "{name} must be NOT NULL");
+                assert_eq!(default.as_deref(), Some("0"), "{name} default");
+            }
+        }
+
+        // Existing v1.0.0 rows survive untouched and read as zero VPN bytes.
+        let old = store.query_app_usage(TimeRange::AllTime).unwrap();
+        assert_eq!(old.len(), 1);
+        assert_eq!(
+            (
+                old[0].internet_rx,
+                old[0].internet_tx,
+                old[0].local_rx,
+                old[0].local_tx
+            ),
+            (100, 20, 5, 2)
+        );
+        assert_eq!((old[0].vpn_rx, old[0].vpn_tx), (0, 0));
+
+        // New VPN deltas accumulate into the existing row/bucket.
+        let mut icons = IconCache::new();
+        store
+            .flush_deltas(
+                &[delta_with_vpn(
+                    r"c:\apps\old.exe",
+                    "old.exe",
+                    1,
+                    1,
+                    0,
+                    0,
+                    40,
+                    4,
+                )],
+                &mut icons,
+                1_699_999_300,
+            )
+            .unwrap();
+        let updated = store.query_app_usage(TimeRange::AllTime).unwrap();
+        assert_eq!(updated.len(), 1);
+        assert_eq!(
+            (
+                updated[0].internet_rx,
+                updated[0].internet_tx,
+                updated[0].vpn_rx,
+                updated[0].vpn_tx
+            ),
+            (101, 21, 40, 4)
+        );
+        let timeline = store.query_timeline(TimeRange::AllTime).unwrap();
+        assert_eq!(timeline.len(), 1);
+        assert_eq!((timeline[0].vpn_rx, timeline[0].vpn_tx), (40, 4));
+        drop(store);
+
+        // Reopening an already-migrated database is idempotent.
+        let reopened = HistoryStore::open(&db_path).expect("reopen migrated database");
+        let again = reopened.query_app_usage(TimeRange::AllTime).unwrap();
+        assert_eq!(again, updated);
     }
 
     #[test]
@@ -964,6 +1280,8 @@ mod tests {
                 internet_tx: 30,
                 local_rx: 4,
                 local_tx: 6,
+                vpn_rx: 0,
+                vpn_tx: 0,
             }]
         );
         assert_eq!(timeline[0].total_internet_bytes(), 330);

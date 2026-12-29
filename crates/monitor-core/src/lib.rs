@@ -4,6 +4,7 @@
 //! buckets by a background flusher, and queryable through [`HistoryStore`]
 //! without Administrator privileges.
 
+pub mod adapters;
 mod aggregator;
 mod etw;
 pub mod filter;
@@ -17,13 +18,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use adapters::{AdapterTracker, VpnAdapterSnapshot, is_vpn_adapter};
 pub use aggregator::AppTrafficSnapshot;
-pub use filter::{TrafficScope, classify};
+pub use filter::{TrafficScope, classify, classify_with_vpn};
 pub use icons::extract_icon_png;
 pub use storage::{
     AppUsageRecord, HistoryStore, StorageError, TimeRange, TimelineBucket, default_db_path,
 };
 
+use adapters::AdapterRefresher;
 use aggregator::TrafficAggregator;
 use flusher::Flusher;
 use process::ProcessResolver;
@@ -61,6 +64,9 @@ pub enum MonitorError {
     /// The background flusher thread could not be spawned.
     #[error("failed to start history flusher thread: {0}")]
     FlusherThread(std::io::Error),
+    /// The background VPN adapter refresher thread could not be spawned.
+    #[error("failed to start VPN adapter refresher thread: {0}")]
+    AdapterThread(std::io::Error),
 }
 
 /// Live per-application network usage monitor backed by an ETW real-time session.
@@ -73,6 +79,8 @@ pub struct NetworkMonitor {
     trace: Option<UserTrace>,
     aggregator: Arc<TrafficAggregator>,
     flusher: Option<Flusher>,
+    adapters: Arc<AdapterTracker>,
+    adapter_refresher: Option<AdapterRefresher>,
 }
 
 impl NetworkMonitor {
@@ -90,7 +98,19 @@ impl NetworkMonitor {
         let store = HistoryStore::open(&config.db_path)?;
         let aggregator = Arc::new(TrafficAggregator::new());
         let resolver = Arc::new(ProcessResolver::new()?);
-        let trace = etw::start_network_trace(Arc::clone(&aggregator), resolver)?;
+        let adapters = Arc::new(AdapterTracker::new());
+        let trace =
+            etw::start_network_trace(Arc::clone(&aggregator), resolver, Arc::clone(&adapters))?;
+
+        let adapter_refresher = match AdapterRefresher::spawn(Arc::clone(&adapters)) {
+            Ok(refresher) => refresher,
+            Err(err) => {
+                if let Err(stop_err) = trace.stop() {
+                    eprintln!("monitor-core: failed to stop ETW session cleanly: {stop_err}");
+                }
+                return Err(MonitorError::AdapterThread(err));
+            }
+        };
 
         let flusher = match Flusher::spawn(Arc::clone(&aggregator), store, config.flush_interval) {
             Ok(flusher) => flusher,
@@ -98,6 +118,7 @@ impl NetworkMonitor {
                 if let Err(stop_err) = trace.stop() {
                     eprintln!("monitor-core: failed to stop ETW session cleanly: {stop_err}");
                 }
+                adapter_refresher.shutdown();
                 return Err(MonitorError::FlusherThread(err));
             }
         };
@@ -106,22 +127,33 @@ impl NetworkMonitor {
             trace: Some(trace),
             aggregator,
             flusher: Some(flusher),
+            adapters,
+            adapter_refresher: Some(adapter_refresher),
         })
     }
 
-    /// Take a snapshot of per-app counters and interval speeds, sorted by active
-    /// Internet speed (receive + send) and then by total Internet bytes.
+    /// Take a snapshot of per-app counters and interval speeds, sorted by
+    /// combined external speed (direct Internet + VPN, receive + send), then by
+    /// combined external bytes, then by path.
     pub fn snapshot(&self) -> Vec<AppTrafficSnapshot> {
         self.aggregator.snapshot()
     }
 
+    /// Friendly names of currently active VPN adapters detected on this machine.
+    pub fn vpn_adapters(&self) -> Vec<String> {
+        self.adapters.adapter_names()
+    }
+
     /// Stop the ETW session, flush any remaining traffic deltas to SQLite, and
-    /// join the flusher thread before returning. Calling this more than once is safe.
+    /// join the background threads before returning. Calling this more than once is safe.
     pub fn stop(&mut self) {
         if let Some(trace) = self.trace.take()
             && let Err(err) = trace.stop()
         {
             eprintln!("monitor-core: failed to stop ETW session cleanly: {err}");
+        }
+        if let Some(refresher) = self.adapter_refresher.take() {
+            refresher.shutdown();
         }
         // Shutting the flusher down triggers its final flush and joins the thread.
         if let Some(flusher) = self.flusher.take() {

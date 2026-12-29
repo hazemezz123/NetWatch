@@ -8,14 +8,22 @@ export interface AppRow {
   exePath: string;
   /** Whether attempting to load a stored icon is worthwhile. */
   hasIcon: boolean;
+  /** Direct (non-tunneled) Internet bytes. */
   internetRx: number;
   internetTx: number;
   localRx: number;
   localTx: number;
-  /** Current download speed in bytes/sec; always 0 for history rows. */
+  /** VPN-tunneled Internet bytes, tracked separately to avoid double counting. */
+  vpnRx: number;
+  vpnTx: number;
+  /** Current direct download speed in bytes/sec; always 0 for history rows. */
   rxSpeedBps: number;
-  /** Current upload speed in bytes/sec; always 0 for history rows. */
+  /** Current direct upload speed in bytes/sec; always 0 for history rows. */
   txSpeedBps: number;
+  /** Current VPN-tunneled download speed in bytes/sec; always 0 for history rows. */
+  vpnRxSpeedBps: number;
+  /** Current VPN-tunneled upload speed in bytes/sec; always 0 for history rows. */
+  vpnTxSpeedBps: number;
 }
 
 export type SortKey = "app" | "speed" | "down" | "up" | "totalInternet" | "local";
@@ -40,8 +48,12 @@ export function rowsFromLive(apps: LiveAppSnapshot[]): AppRow[] {
     internetTx: app.internet_tx_bytes,
     localRx: app.local_rx_bytes,
     localTx: app.local_tx_bytes,
+    vpnRx: app.vpn_rx_bytes,
+    vpnTx: app.vpn_tx_bytes,
     rxSpeedBps: app.rx_speed_bps,
     txSpeedBps: app.tx_speed_bps,
+    vpnRxSpeedBps: app.vpn_rx_speed_bps,
+    vpnTxSpeedBps: app.vpn_tx_speed_bps,
   }));
 }
 
@@ -55,21 +67,41 @@ export function rowsFromHistory(records: HistoryAppRecord[]): AppRow[] {
     internetTx: record.internet_tx,
     localRx: record.local_rx,
     localTx: record.local_tx,
+    vpnRx: record.vpn_rx,
+    vpnTx: record.vpn_tx,
     rxSpeedBps: 0,
     txSpeedBps: 0,
+    vpnRxSpeedBps: 0,
+    vpnTxSpeedBps: 0,
   }));
 }
 
+/** Direct Internet bytes only (used by KPIs, charts, and top-level totals). */
 export function totalInternet(row: AppRow): number {
   return row.internetRx + row.internetTx;
+}
+
+/** VPN-tunneled Internet bytes only. */
+export function totalVpn(row: AppRow): number {
+  return row.vpnRx + row.vpnTx;
+}
+
+/** Visible external Internet bytes: direct Internet plus VPN-tunneled traffic. */
+export function totalExternal(row: AppRow): number {
+  return totalInternet(row) + totalVpn(row);
 }
 
 export function totalLocal(row: AppRow): number {
   return row.localRx + row.localTx;
 }
 
+/** Combined external active speed (direct + VPN, download + upload). */
 export function activeSpeed(row: AppRow): number {
-  return row.rxSpeedBps + row.txSpeedBps;
+  return row.rxSpeedBps + row.txSpeedBps + row.vpnRxSpeedBps + row.vpnTxSpeedBps;
+}
+
+export function hasVpnTraffic(row: AppRow): boolean {
+  return totalVpn(row) > 0;
 }
 
 export function defaultSortFor(mode: ViewMode): SortState {
@@ -91,11 +123,15 @@ function primaryValue(row: AppRow, key: SortKey, mode: ViewMode): number | strin
     case "speed":
       return activeSpeed(row);
     case "down":
-      return mode === "live" ? row.rxSpeedBps : row.internetRx;
+      return mode === "live"
+        ? row.rxSpeedBps + row.vpnRxSpeedBps
+        : row.internetRx + row.vpnRx;
     case "up":
-      return mode === "live" ? row.txSpeedBps : row.internetTx;
+      return mode === "live"
+        ? row.txSpeedBps + row.vpnTxSpeedBps
+        : row.internetTx + row.vpnTx;
     case "totalInternet":
-      return totalInternet(row);
+      return totalExternal(row);
     case "local":
       return totalLocal(row);
   }
@@ -125,12 +161,12 @@ export function sortRows(rows: AppRow[], sort: SortState, mode: ViewMode): AppRo
 
 /**
  * Filter by search text (name or executable path) and hide apps with no
- * Internet bytes unless `showLocalOnly` is enabled.
+ * external Internet bytes (direct or VPN) unless `showLocalOnly` is enabled.
  */
 export function filterRows(rows: AppRow[], query: string, showLocalOnly: boolean): AppRow[] {
   const needle = query.trim().toLowerCase();
   return rows.filter((row) => {
-    if (!showLocalOnly && totalInternet(row) <= 0) return false;
+    if (!showLocalOnly && totalExternal(row) <= 0) return false;
     if (needle === "") return true;
     return row.name.toLowerCase().includes(needle) || row.exePath.toLowerCase().includes(needle);
   });
@@ -142,7 +178,7 @@ export interface TopConsumer {
   total: number;
 }
 
-/** The app with the most Internet bytes, or null when nobody used the Internet. */
+/** The app with the most direct Internet bytes, or null when nobody used the Internet. */
 export function topConsumer(rows: AppRow[]): TopConsumer | null {
   let best: TopConsumer | null = null;
   for (const row of rows) {
@@ -154,13 +190,19 @@ export function topConsumer(rows: AppRow[]): TopConsumer | null {
   return best;
 }
 
-/** Fraction (0..1) of total Internet bytes attributable to each row key. */
+/** Fraction (0..1) of total external (direct + VPN) bytes attributable to each row key. */
 export function internetShares(rows: AppRow[]): Map<string, number> {
   let sum = 0;
-  for (const row of rows) sum += totalInternet(row);
+  for (const row of rows) sum += totalExternal(row);
   const shares = new Map<string, number>();
   for (const row of rows) {
-    shares.set(row.key, sum > 0 ? totalInternet(row) / sum : 0);
+    shares.set(row.key, sum > 0 ? totalExternal(row) / sum : 0);
   }
   return shares;
+}
+
+/** Width percentage for the AppTable share bar, clamped to 0–100 with a 3% minimum. */
+export function shareBarPercent(share: number): number {
+  if (!Number.isFinite(share) || share <= 0) return 0;
+  return Math.min(100, Math.max(share * 100, 3));
 }

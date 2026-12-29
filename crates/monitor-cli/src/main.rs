@@ -140,10 +140,10 @@ fn render_table(snapshots: &[AppTrafficSnapshot]) -> String {
     for snap in snapshots.iter().take(TOP_APPS) {
         out.push_str(&format!(
             "{:<name_w$} {:>col_w$} {:>col_w$} {:>total_w$} {:>col_w$}\n",
-            fit_name(&snap.app_name, NAME_WIDTH),
-            format_speed(snap.rx_speed_bps),
-            format_speed(snap.tx_speed_bps),
-            format_bytes(snap.total_internet_bytes()),
+            fit_app_name(&snap.app_name, snap.total_vpn_bytes() > 0, NAME_WIDTH),
+            format_speed(snap.rx_speed_bps + snap.vpn_rx_speed_bps),
+            format_speed(snap.tx_speed_bps + snap.vpn_tx_speed_bps),
+            format_bytes(snap.total_external_bytes()),
             format_bytes(snap.total_local_bytes()),
             name_w = NAME_WIDTH,
             col_w = COL_WIDTH,
@@ -157,13 +157,18 @@ fn render_table(snapshots: &[AppTrafficSnapshot]) -> String {
 
     let mut internet_rx = 0u64;
     let mut internet_tx = 0u64;
+    let mut vpn_rx = 0u64;
+    let mut vpn_tx = 0u64;
     let mut local = 0u64;
     for snap in snapshots {
         internet_rx = internet_rx.saturating_add(snap.internet_rx_bytes);
         internet_tx = internet_tx.saturating_add(snap.internet_tx_bytes);
+        vpn_rx = vpn_rx.saturating_add(snap.vpn_rx_bytes);
+        vpn_tx = vpn_tx.saturating_add(snap.vpn_tx_bytes);
         local = local.saturating_add(snap.total_local_bytes());
     }
     let internet_total = internet_rx.saturating_add(internet_tx);
+    let vpn_total = vpn_rx.saturating_add(vpn_tx);
 
     out.push('\n');
     out.push_str(&format!(
@@ -173,6 +178,12 @@ fn render_table(snapshots: &[AppTrafficSnapshot]) -> String {
         format_bytes(internet_tx),
         format_bytes(local),
     ));
+    if vpn_total > 0 {
+        out.push_str(&format!(
+            "   | Tunneled (VPN): {} (excluded from total)",
+            format_bytes(vpn_total)
+        ));
+    }
     if snapshots.len() > TOP_APPS {
         out.push_str(&format!(
             "   | Showing top {} of {} apps",
@@ -205,11 +216,15 @@ fn render_history_table(label: &str, records: &[AppUsageRecord]) -> String {
     for record in records {
         out.push_str(&format!(
             "{:<name_w$} {:<icon_w$} {:>col_w$} {:>col_w$} {:>total_w$} {:>col_w$}\n",
-            fit_name(&record.display_name, NAME_WIDTH),
+            fit_app_name(
+                &record.display_name,
+                record.total_vpn_bytes() > 0,
+                NAME_WIDTH
+            ),
             if record.has_icon { "[icon]" } else { "" },
-            format_bytes(record.internet_rx),
-            format_bytes(record.internet_tx),
-            format_bytes(record.total_internet_bytes()),
+            format_bytes(record.internet_rx.saturating_add(record.vpn_rx)),
+            format_bytes(record.internet_tx.saturating_add(record.vpn_tx)),
+            format_bytes(record.total_external_bytes()),
             format_bytes(record.total_local_bytes()),
             name_w = NAME_WIDTH,
             icon_w = ICON_WIDTH,
@@ -224,25 +239,45 @@ fn render_history_table(label: &str, records: &[AppUsageRecord]) -> String {
 
     let mut internet_rx = 0u64;
     let mut internet_tx = 0u64;
+    let mut vpn_rx = 0u64;
+    let mut vpn_tx = 0u64;
     let mut local = 0u64;
     for record in records {
         internet_rx = internet_rx.saturating_add(record.internet_rx);
         internet_tx = internet_tx.saturating_add(record.internet_tx);
+        vpn_rx = vpn_rx.saturating_add(record.vpn_rx);
+        vpn_tx = vpn_tx.saturating_add(record.vpn_tx);
         local = local.saturating_add(record.total_local_bytes());
     }
     let internet_total = internet_rx.saturating_add(internet_tx);
+    let vpn_total = vpn_rx.saturating_add(vpn_tx);
 
     out.push('\n');
     out.push_str(&format!(
-        "TOTAL Internet: {} (Down {} / Up {})   Local: {}   | Apps: {}",
+        "TOTAL Internet: {} (Down {} / Up {})   Local: {}",
         format_bytes(internet_total),
         format_bytes(internet_rx),
         format_bytes(internet_tx),
         format_bytes(local),
-        records.len(),
     ));
+    if vpn_total > 0 {
+        out.push_str(&format!(
+            "   | Tunneled (VPN): {} (excluded from total)",
+            format_bytes(vpn_total)
+        ));
+    }
+    out.push_str(&format!("   | Apps: {}", records.len()));
     out.push('\n');
     out
+}
+
+fn fit_app_name(name: &str, tunneled: bool, width: usize) -> String {
+    if !tunneled {
+        return fit_name(name, width);
+    }
+    const TAG: &str = " [VPN]";
+    let name_width = width.saturating_sub(TAG.chars().count());
+    format!("{}{TAG}", fit_name(name, name_width))
 }
 
 fn fit_name(name: &str, width: usize) -> String {
@@ -330,13 +365,16 @@ mod tests {
     use super::*;
     use monitor_core::{AppTrafficSnapshot, AppUsageRecord, TimeRange};
 
-    fn history_record(
+    #[allow(clippy::too_many_arguments)]
+    fn history_record_with_vpn(
         name: &str,
         has_icon: bool,
         internet_rx: u64,
         internet_tx: u64,
         local_rx: u64,
         local_tx: u64,
+        vpn_rx: u64,
+        vpn_tx: u64,
     ) -> AppUsageRecord {
         let key = format!("c:\\apps\\{}", name.to_lowercase());
         AppUsageRecord {
@@ -348,7 +386,29 @@ mod tests {
             internet_tx,
             local_rx,
             local_tx,
+            vpn_rx,
+            vpn_tx,
         }
+    }
+
+    fn history_record(
+        name: &str,
+        has_icon: bool,
+        internet_rx: u64,
+        internet_tx: u64,
+        local_rx: u64,
+        local_tx: u64,
+    ) -> AppUsageRecord {
+        history_record_with_vpn(
+            name,
+            has_icon,
+            internet_rx,
+            internet_tx,
+            local_rx,
+            local_tx,
+            0,
+            0,
+        )
     }
 
     fn snapshot(i: u64) -> AppTrafficSnapshot {
@@ -359,8 +419,12 @@ mod tests {
             internet_tx_bytes: 512,
             local_rx_bytes: 256,
             local_tx_bytes: 0,
+            vpn_rx_bytes: 0,
+            vpn_tx_bytes: 0,
             rx_speed_bps: 1536.0,
             tx_speed_bps: 2.5 * 1024.0 * 1024.0,
+            vpn_rx_speed_bps: 0.0,
+            vpn_tx_speed_bps: 0.0,
         }
     }
 
@@ -493,5 +557,96 @@ mod tests {
         assert!(table.contains("NetWatch usage history - Today"));
         assert!(table.contains("No usage history recorded for this period."));
         assert!(!table.contains("[icon]"));
+        assert!(!table.contains("Tunneled (VPN)"));
+    }
+
+    #[test]
+    fn render_table_shows_combined_external_bytes_and_vpn_tag_without_double_counting_totals() {
+        let mut snap = snapshot(0);
+        snap.app_name = "browser.exe".to_string();
+        snap.internet_rx_bytes = 1_000;
+        snap.internet_tx_bytes = 500;
+        snap.vpn_rx_bytes = 2_000;
+        snap.vpn_tx_bytes = 1_000;
+        snap.rx_speed_bps = 100.0;
+        snap.tx_speed_bps = 200.0;
+        snap.vpn_rx_speed_bps = 300.0;
+        snap.vpn_tx_speed_bps = 400.0;
+
+        let table = render_table(&[snap]);
+        let row = table.lines().find(|l| l.contains("browser.exe")).unwrap();
+        assert!(row.contains("browser.exe [VPN]"));
+        // Visible app internet is direct + VPN.
+        assert!(row.contains("400 B/s"));
+        assert!(row.contains("600 B/s"));
+        assert!(row.contains("4.39 KB")); // 4500 B external total
+        assert!(!row.contains("no-vpn"));
+
+        // Footer total counts ONLY direct Internet bytes, and calls out VPN separately.
+        assert!(table.contains("TOTAL Internet: 1.46 KB (Down 1000 B / Up 500 B)"));
+        assert!(table.contains("Tunneled (VPN): 2.93 KB (excluded from total)"));
+        // The tunneled total does not inflate the direct total (1000 + 500 = 1500 B).
+        let footer = table
+            .lines()
+            .find(|l| l.starts_with("TOTAL Internet:"))
+            .unwrap();
+        assert!(footer.contains("1.46 KB"));
+        assert!(!footer.contains("5.86 KB"));
+    }
+
+    #[test]
+    fn render_table_omits_vpn_tag_and_footer_section_when_not_tunneled() {
+        let mut snap = snapshot(0);
+        snap.app_name = "plain.exe".to_string();
+        let table = render_table(&[snap]);
+        let row = table.lines().find(|l| l.contains("plain.exe")).unwrap();
+        assert!(!row.contains("[VPN]"));
+        assert!(!table.contains("Tunneled (VPN)"));
+    }
+
+    #[test]
+    fn render_history_table_shows_combined_visible_internet_vpn_tag_and_direct_total() {
+        let records = vec![
+            history_record_with_vpn("vpnbrowser.exe", true, 1_000, 500, 10, 5, 2_000, 1_000),
+            history_record("direct.exe", false, 3_000, 0, 0, 0),
+        ];
+        let table = render_history_table("Today", &records);
+
+        let vpn_line = table
+            .lines()
+            .find(|l| l.contains("vpnbrowser.exe"))
+            .unwrap();
+        assert!(vpn_line.contains("vpnbrowser.exe [VPN]"));
+        // Down/Up/Total show direct + VPN.
+        assert!(vpn_line.contains("2.93 KB")); // 3000 B down
+        assert!(vpn_line.contains("1.46 KB")); // 1500 B up
+        assert!(vpn_line.contains("4.39 KB")); // 4500 B total
+        assert!(vpn_line.contains("15 B")); // local total
+
+        let direct_line = table.lines().find(|l| l.contains("direct.exe")).unwrap();
+        assert!(!direct_line.contains("[VPN]"));
+
+        // Footer sums direct Internet only (1000 + 500 + 3000 = 4500 B) and
+        // reports tunneled bytes separately as excluded.
+        let footer = table
+            .lines()
+            .find(|l| l.starts_with("TOTAL Internet:"))
+            .unwrap();
+        assert!(footer.contains("4.39 KB (Down 3.91 KB / Up 500 B)"));
+        assert!(footer.contains("Tunneled (VPN): 2.93 KB (excluded from total)"));
+        assert!(footer.contains("Apps: 2"));
+    }
+
+    #[test]
+    fn vpn_tag_is_preserved_when_long_app_names_are_truncated() {
+        let mut snap = snapshot(0);
+        snap.app_name = "a".repeat(40);
+        snap.vpn_rx_bytes = 100;
+        let table = render_table(&[snap]);
+        let row = table.lines().find(|l| l.starts_with('a')).unwrap();
+        assert!(row.contains("a~") || row.contains("a~ [VPN]"));
+        assert!(row.contains("[VPN]"));
+        let name_field: String = row.chars().take(NAME_WIDTH).collect();
+        assert!(name_field.ends_with("[VPN]"));
     }
 }

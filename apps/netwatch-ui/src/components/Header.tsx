@@ -25,6 +25,25 @@ function StatusPill({ live, detail }: { live: boolean; detail: string | null }) 
   );
 }
 
+function VpnPill({ adapters }: { adapters: string[] }) {
+  const names = adapters.join(", ");
+  const adapterLabel = adapters.length === 1 ? "VPN adapter" : "VPN adapters";
+  const tooltip =
+    `VPN active — ${adapterLabel}: ${names}. ` +
+    "VPN-tunneled traffic is tracked separately per app so encapsulated packets are not counted twice; " +
+    "top-level totals, KPIs, charts, and the tray tooltip show direct Internet traffic only.";
+  return (
+    <span
+      title={tooltip}
+      aria-label={`VPN active: ${names}`}
+      className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border border-sky-400/25 bg-sky-400/[0.08] px-2.5 text-[11px] font-medium tracking-wide text-sky-300"
+    >
+      <span className="size-1.5 rounded-full bg-sky-400" aria-hidden="true" />
+      VPN
+    </span>
+  );
+}
+
 export function Header({
   status,
   tab,
@@ -45,6 +64,9 @@ export function Header({
         </div>
 
         {status ? <StatusPill live={status.is_live} detail={status.live_error} /> : null}
+        {status && (status.vpn_active || status.vpn_adapters.length > 0) ? (
+          <VpnPill adapters={status.vpn_adapters} />
+        ) : null}
 
         <div
           role="tablist"

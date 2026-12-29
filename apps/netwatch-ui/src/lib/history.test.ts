@@ -8,13 +8,23 @@ function localTs(year: number, monthIndex: number, day: number, hour = 0, minute
   return new Date(year, monthIndex, day, hour, minute, 0).getTime() / 1000;
 }
 
-function bucket(bucket_ts: number, rx: number, tx: number, lrx = 0, ltx = 0): TimelineBucket {
+function bucket(
+  bucket_ts: number,
+  rx: number,
+  tx: number,
+  lrx = 0,
+  ltx = 0,
+  vrx = 0,
+  vtx = 0,
+): TimelineBucket {
   return {
     bucket_ts,
     internet_rx: rx,
     internet_tx: tx,
     local_rx: lrx,
     local_tx: ltx,
+    vpn_rx: vrx,
+    vpn_tx: vtx,
   };
 }
 
@@ -50,6 +60,18 @@ describe("groupTimeline for today", () => {
 
     const total = bars.reduce((sum, bar) => sum + bar.totalInternet, 0);
     expect(total).toBe(1600);
+  });
+
+  test("counts only direct Internet bytes and excludes VPN-tunneled buckets from chart bars", () => {
+    const buckets = [
+      bucket(localTs(2026, 11, 29, 9), 1000, 100, 7, 3, 50_000, 40_000),
+    ];
+    const bars = groupTimeline(buckets, "today", NOW);
+    const nine = bars[9]!;
+    expect(nine.internetRx).toBe(1000);
+    expect(nine.internetTx).toBe(100);
+    expect(nine.totalInternet).toBe(1100);
+    expect(bars.reduce((sum, bar) => sum + bar.totalInternet, 0)).toBe(1100);
   });
 });
 

@@ -1,6 +1,7 @@
 //! ETW capture of `Microsoft-Windows-Kernel-Network` send/receive events.
 
 use crate::MonitorError;
+use crate::adapters::AdapterTracker;
 use crate::aggregator::{Direction, TrafficAggregator};
 use crate::filter;
 use crate::process::ProcessResolver;
@@ -144,21 +145,37 @@ pub(crate) fn parse_ip(bytes: &[u8]) -> Option<IpAddr> {
     }
 }
 
-/// Pick the remote endpoint from the event's `daddr`/`saddr` fields.
-///
-/// For TCP events (send and receive) `daddr` is always the remote end. For UDP
-/// sends `daddr` is the remote end, but UDP receive events follow the packet so
-/// the remote end is `saddr`.
-pub(crate) fn remote_address(kind: EventKind, daddr: IpAddr, saddr: IpAddr) -> IpAddr {
-    match (kind.protocol, kind.direction) {
-        (Protocol::Udp, Direction::Receive) => saddr,
-        _ => daddr,
+/// Normalize a parsed local endpoint, returning `None` for unspecified addresses.
+pub(crate) fn normalize_local_ip(ip: IpAddr) -> Option<IpAddr> {
+    let normalized = filter::normalize_ip(ip);
+    if normalized.is_unspecified() {
+        None
+    } else {
+        Some(normalized)
     }
+}
+
+/// Resolve `(local_ip, remote_ip)` from the raw endpoint fields according to
+/// the event's protocol and direction. The remote endpoint is required; the
+/// local endpoint is optional and unspecified local addresses become `None`.
+pub(crate) fn direction_addresses(
+    kind: EventKind,
+    daddr: Option<IpAddr>,
+    saddr: Option<IpAddr>,
+) -> Option<(Option<IpAddr>, IpAddr)> {
+    let (remote_raw, local_raw) = match (kind.protocol, kind.direction) {
+        (Protocol::Udp, Direction::Receive) => (saddr, daddr),
+        _ => (daddr, saddr),
+    };
+    let remote = filter::normalize_ip(remote_raw?);
+    let local = local_raw.and_then(normalize_local_ip);
+    Some((local, remote))
 }
 
 struct ParsedEvent {
     pid: u32,
     size: u64,
+    local_ip: Option<IpAddr>,
     remote: IpAddr,
     direction: Direction,
 }
@@ -193,13 +210,20 @@ fn parse_event(record: &EventRecord, schema_locator: &SchemaLocator) -> Option<P
     if size == 0 {
         return None;
     }
-    let daddr = parse_ip(&parser.try_parse::<Vec<u8>>("daddr").ok()?)?;
-    let saddr = parse_ip(&parser.try_parse::<Vec<u8>>("saddr").ok()?)?;
-    let remote = remote_address(kind, daddr, saddr);
+    let daddr = parser
+        .try_parse::<Vec<u8>>("daddr")
+        .ok()
+        .and_then(|bytes| parse_ip(&bytes));
+    let saddr = parser
+        .try_parse::<Vec<u8>>("saddr")
+        .ok()
+        .and_then(|bytes| parse_ip(&bytes));
+    let (local_ip, remote) = direction_addresses(kind, daddr, saddr)?;
 
     Some(ParsedEvent {
         pid,
         size,
+        local_ip,
         remote,
         direction: kind.direction,
     })
@@ -210,12 +234,13 @@ fn handle_event(
     schema_locator: &SchemaLocator,
     aggregator: &TrafficAggregator,
     resolver: &ProcessResolver,
+    adapters: &AdapterTracker,
 ) {
     let Some(event) = parse_event(record, schema_locator) else {
         return;
     };
     let meta = resolver.resolve(event.pid);
-    let scope = filter::classify(event.remote);
+    let scope = adapters.classify(event.local_ip, event.remote);
     aggregator.record(&meta, scope, event.direction, event.size);
 }
 
@@ -224,6 +249,7 @@ fn handle_event(
 pub(crate) fn start_network_trace(
     aggregator: Arc<TrafficAggregator>,
     resolver: Arc<ProcessResolver>,
+    adapters: Arc<AdapterTracker>,
 ) -> Result<UserTrace, MonitorError> {
     // Critical cleanup: an unclean shutdown leaves the named session running and
     // the next StartTraceW would fail with ERROR_ALREADY_EXISTS.
@@ -234,7 +260,7 @@ pub(crate) fn start_network_trace(
         .level(TRACE_LEVEL_VERBOSE)
         .add_callback(
             move |record: &EventRecord, schema_locator: &SchemaLocator| {
-                handle_event(record, schema_locator, &aggregator, &resolver);
+                handle_event(record, schema_locator, &aggregator, &resolver, &adapters);
             },
         )
         .build();
@@ -345,28 +371,102 @@ mod tests {
     }
 
     #[test]
-    fn remote_address_follows_tcp_and_udp_direction_rules() {
+    fn direction_addresses_follows_tcp_and_udp_rules() {
         let local: IpAddr = "192.168.1.10".parse().unwrap();
         let remote: IpAddr = "93.184.216.34".parse().unwrap();
+        let expected = Some((Some(local), remote));
 
-        // Sends (TCP and UDP): daddr is the remote end.
+        // Sends (TCP and UDP): daddr is the remote end, saddr the local end.
         assert_eq!(
-            remote_address(kind(Direction::Send, Protocol::Tcp), remote, local),
-            remote
+            direction_addresses(
+                kind(Direction::Send, Protocol::Tcp),
+                Some(remote),
+                Some(local)
+            ),
+            expected
         );
         assert_eq!(
-            remote_address(kind(Direction::Send, Protocol::Udp), remote, local),
-            remote
+            direction_addresses(
+                kind(Direction::Send, Protocol::Udp),
+                Some(remote),
+                Some(local)
+            ),
+            expected
         );
-        // TCP receives: daddr is still the remote end.
+        // TCP receives: daddr is still the remote end, saddr the local end.
         assert_eq!(
-            remote_address(kind(Direction::Receive, Protocol::Tcp), remote, local),
-            remote
+            direction_addresses(
+                kind(Direction::Receive, Protocol::Tcp),
+                Some(remote),
+                Some(local)
+            ),
+            expected
         );
-        // UDP receives follow the packet, so saddr is the remote end.
+        // UDP receives follow the packet: daddr is local and saddr is remote.
         assert_eq!(
-            remote_address(kind(Direction::Receive, Protocol::Udp), local, remote),
-            remote
+            direction_addresses(
+                kind(Direction::Receive, Protocol::Udp),
+                Some(local),
+                Some(remote)
+            ),
+            expected
+        );
+    }
+
+    #[test]
+    fn direction_addresses_handles_missing_and_unspecified_local_ip() {
+        let local: IpAddr = "10.8.0.2".parse().unwrap();
+        let remote: IpAddr = "93.184.216.34".parse().unwrap();
+
+        assert_eq!(
+            direction_addresses(
+                kind(Direction::Send, Protocol::Tcp),
+                Some(remote),
+                Some(local)
+            ),
+            Some((Some(local), remote))
+        );
+        // Missing local endpoint still yields the remote endpoint.
+        assert_eq!(
+            direction_addresses(kind(Direction::Send, Protocol::Tcp), Some(remote), None),
+            Some((None, remote))
+        );
+        // Missing remote endpoint means the event cannot be classified.
+        assert_eq!(
+            direction_addresses(kind(Direction::Send, Protocol::Tcp), None, Some(local)),
+            None
+        );
+        // Unspecified local addresses become None.
+        assert_eq!(
+            direction_addresses(
+                kind(Direction::Send, Protocol::Tcp),
+                Some(remote),
+                Some("0.0.0.0".parse().unwrap())
+            ),
+            Some((None, remote))
+        );
+        assert_eq!(
+            direction_addresses(
+                kind(Direction::Send, Protocol::Tcp),
+                Some(remote),
+                Some("::".parse().unwrap())
+            ),
+            Some((None, remote))
+        );
+    }
+
+    #[test]
+    fn unspecified_or_mapped_local_ips_are_normalized_and_sanitized() {
+        assert_eq!(normalize_local_ip("0.0.0.0".parse().unwrap()), None);
+        assert_eq!(normalize_local_ip("::".parse().unwrap()), None);
+        assert_eq!(normalize_local_ip("::ffff:0.0.0.0".parse().unwrap()), None);
+        assert_eq!(
+            normalize_local_ip("::ffff:10.8.0.2".parse().unwrap()),
+            Some("10.8.0.2".parse().unwrap())
+        );
+        assert_eq!(
+            normalize_local_ip("10.8.0.2".parse().unwrap()),
+            Some("10.8.0.2".parse().unwrap())
         );
     }
 }
