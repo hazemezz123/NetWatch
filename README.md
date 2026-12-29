@@ -244,13 +244,15 @@ NetWatch is local-first. The application does not include telemetry, analytics, 
 
 ```mermaid
 flowchart LR
-    ETW["Kernel-Network ETW events"] --> CORE["monitor-core aggregation"]
-    CORE -->|"1 s snapshots"| UI["Tauri v2 + React desktop UI"]
-    CORE -->|"15 s and final flush"| DB[("SQLite usage.db")]
+    ETW["Kernel-Network ETW"] --> CORE["monitor-core"]
+    CORE -->|"1 s snapshots"| UI["Desktop UI"]
+    CORE -->|"15 s + final flush"| DB[("SQLite usage.db")]
+    CORE -->|"live table"| CLI["monitor-cli"]
     DB -->|"history queries"| UI
-    DB -->|"history queries"| CLI["monitor-cli"]
-    CORE -->|"live table"| CLI
+    DB -->|"history queries"| CLI
 ```
+
+The desktop UI is the Tauri v2 + React application; the component details are below.
 
 | Component | Responsibility |
 | --- | --- |
