@@ -1,7 +1,7 @@
 <div align="center">
   <img src="apps/netwatch-ui/src-tauri/icons/128x128.png" width="112" height="112" alt="NetWatch app icon">
   <h1>NetWatch</h1>
-  <p><strong>See which Windows app is using your network — live, per process, with history that survives reboots.</strong></p>
+  <p><strong>See which Windows app is using your internet connection — live and over time.</strong></p>
   <p>
     <a href="https://github.com/hazemezz123/NetWatch/releases/latest"><img src="https://img.shields.io/github/v/release/hazemezz123/NetWatch?style=flat-square&color=0ea5e9&label=release" alt="Latest release"></a>
     <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat-square" alt="License: MIT OR Apache-2.0"></a>
@@ -9,111 +9,132 @@
     <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%20v2%20%2B%20React-24C8DB?style=flat-square" alt="Built with Rust, Tauri v2, and React">
   </p>
   <p>
-    <a href="#features">Features</a> ·
-    <a href="#screenshots">Screenshots</a> ·
-    <a href="#download-and-install">Download</a> ·
+    <a href="#how-it-runs">How it runs</a> ·
+    <a href="#download-and-run">Download</a> ·
     <a href="#using-netwatch">Usage</a> ·
-    <a href="#command-line-interface">CLI</a> ·
-    <a href="#build-from-source">Build</a>
+    <a href="#screenshots">Screenshots</a> ·
+    <a href="#privacy">Privacy</a> ·
+    <a href="#technical-details">Technical details</a>
   </p>
 </div>
 
 ![NetWatch live dashboard showing download/upload speeds and per-app traffic](docs/screenshots/live.png)
 
-**NetWatch** is a native Windows network monitor that tells you **which executable is using your bandwidth**. It listens to Windows' built-in `Microsoft-Windows-Kernel-Network` ETW provider, attributes TCP/UDP traffic to the owning process, separates Internet traffic from local-network traffic, and shows it in a dark desktop dashboard with a tray icon and a terminal companion.
+## What is NetWatch?
 
-Live traffic is kept in memory for a 1-second rolling view. Totals are flushed to a local SQLite database in hourly buckets, so you can come back later and see usage for **Today**, **7 Days**, **30 Days**, or **All Time** — even without Administrator rights.
+NetWatch is a Windows desktop app that shows **which programs are using your internet connection**.
 
-There is no packet capture, no proxy, no driver to install, no account, and no cloud service. Everything stays on your PC.
+It shows live download and upload speeds for each app and keeps a local history of how much data each app used. It can also separate Internet traffic from local-network traffic.
 
-## Contents
+- Per-app speeds and totals, not just one number for the whole PC.
+- **Live** view and **History** for Today, 7 Days, 30 Days, and All Time.
+- Works without Administrator rights in **History Only** mode.
+- No packet capture, driver, account, cloud service, or telemetry.
 
-- [Features](#features)
-- [Screenshots](#screenshots)
-- [Download and install](#download-and-install)
-- [Using NetWatch](#using-netwatch)
-- [Command-line interface](#command-line-interface)
-- [Privacy and data](#privacy-and-data)
-- [Architecture](#architecture)
-- [Build from source](#build-from-source)
-- [Testing and verification](#testing-and-verification)
-- [Troubleshooting](#troubleshooting)
-- [Project layout](#project-layout)
-- [Contributing](#contributing)
-- [License](#license)
-- [Acknowledgments](#acknowledgments)
+## How it runs
 
-## Features
+1. **Windows provides the data.** NetWatch reads per-process network events from **ETW (Event Tracing for Windows)**, a built-in Windows feature. It does not capture packets or install a driver.
+2. **NetWatch groups traffic by app.** Each transfer is matched to the program that made it. Processes from the same `.exe` appear as one app.
+3. **The app shows live speeds and saves history.** The dashboard updates every second. Every 15 seconds, totals are saved to a local SQLite database, which feeds the History tab and the CLI.
+4. **Live capture needs Administrator rights.** History does not. A normal launch opens in **History Only** mode and offers a one-click **Restart as Administrator** button.
 
-- **Per-app attribution, not just adapter totals.** Every row is an executable (for example `chrome.exe`, `Code.exe`, `Spotify.exe`). Processes that share the same executable path are grouped into one app.
-- **Download and upload, separately.** See live speed in each direction and cumulative bytes for the session or the selected history range.
-- **Internet vs local traffic.** Remote endpoints on loopback, private, link-local, multicast, broadcast, or unspecified addresses are counted as **Local**; everything else is **Internet**. Toggle **Show local-only apps** to see LAN and loopback-only programs.
-- **Live dashboard.** Updates once per second with a 60-second throughput chart, download/upload KPIs, peak speeds in the last 60 seconds, session Internet/local totals, and a sortable, searchable application table.
-- **History that persists.** Hourly totals are stored in SQLite and charted by hour for **Today** or by day for **7 Days**, **30 Days**, and **All Time**, alongside per-app totals for each range.
-- **Works without elevation for history.** A non-elevated launch opens in **History Only** mode with full access to recorded usage. One click on **Restart as Administrator** relaunches through UAC for live capture.
-- **Lives in the tray.** Closing the window destroys the WebView2 instance and releases its memory while capture continues. Left-click the tray icon or choose **Open NetWatch** to recreate the window. The tray tooltip shows live speeds or `NetWatch (History Only)`.
-- **Single instance.** Launching NetWatch again — from a shortcut or the installer — surfaces the running window instead of starting a second monitor.
-- **Start with Windows, no UAC prompt at sign-in.** Settings can register a per-user logon scheduled task that launches NetWatch elevated and minimized to the tray. This requires the app to be running as Administrator to change.
-- **Settings built in.** View the real database path and on-disk size, open the data folder in Explorer, and clear all history (rows, cached icons, `VACUUM`, WAL truncate) with an inline confirmation.
-- **Terminal companion.** `monitor-cli` offers a live per-app table (elevated) and printable history reports (no elevation) over the same database.
-- **Small footprint.** The v1.0.0 installer is **2.94 MiB** and the portable executable is **10.95 MiB**. A tray-only `--minimized` start used about **23 MB** of working set with no WebView2 process during release verification.
+```text
+Windows ETW → NetWatch core ─┬→ Live view (updated every second)
+                             ├→ SQLite history → History tab / CLI reports
+                             └→ monitor-cli live table
+```
+
+## Download and run
+
+Get the latest version from the [**Releases page**](https://github.com/hazemezz123/NetWatch/releases/latest). Release `v1.0.0` contains:
+
+| Choose | File | Size | What it is |
+| --- | --- | ---: | --- |
+| **Installer (recommended)** | [`NetWatch_1.0.0_x64-setup.exe`](https://github.com/hazemezz123/NetWatch/releases/download/v1.0.0/NetWatch_1.0.0_x64-setup.exe) | 2.94 MiB | Per-user install. No Administrator prompt to install. |
+| **Portable** | [`NetWatch-1.0.0-x64-portable.exe`](https://github.com/hazemezz123/NetWatch/releases/download/v1.0.0/NetWatch-1.0.0-x64-portable.exe) | 10.95 MiB | Run directly without installing. |
+| **Checksums** | [`SHA256SUMS.txt`](https://github.com/hazemezz123/NetWatch/releases/download/v1.0.0/SHA256SUMS.txt) | 193 bytes | SHA-256 hashes for both files. |
+
+**Needs:** 64-bit Windows 10 or 11, the WebView2 Runtime, and Administrator rights for live capture.
+
+1. Download and run `NetWatch_1.0.0_x64-setup.exe`.
+2. Open **NetWatch** from the Start Menu.
+3. If you see **History Only**, click **Restart as Administrator** and accept the UAC prompt. Live capture is now on.
+4. Usage appears on the **Live** tab and is saved to **History** automatically.
+
+The portable exe works the same way without installing. Its data still lives in `%LOCALAPPDATA%\NetWatch`.
+
+> **Unsigned builds:** Windows SmartScreen may warn you. If you trust the release, choose **More info → Run anyway**. You can check the file hash against `SHA256SUMS.txt` (`Get-FileHash .\NetWatch_1.0.0_x64-setup.exe -Algorithm SHA256`), or [build it yourself](#build-from-source).
+
+## Using NetWatch
+
+- **Live** — current download and upload speeds, a 60-second chart, and a sortable, searchable app list. Turn on **Show local-only apps** to include LAN and loopback traffic.
+- **History** — usage for **Today**, **7 Days**, **30 Days**, or **All Time**, with a timeline chart and per-app totals.
+- **Tray** — closing the window keeps NetWatch running in the tray. Click the tray icon to reopen it. Launching NetWatch again focuses the running copy.
+- **Settings** — view the database path and size, open its folder, clear history, or turn on **Start with Windows** (needs Administrator).
+
+NetWatch has two modes: **Live** (running as Administrator and capturing traffic) and **History Only** (normal launch, showing saved data). History works in both modes.
+
+A terminal companion, `monitor-cli`, can also show a live table or print history reports. See [Command-line interface](#command-line-interface) in the details below.
 
 ## Screenshots
 
 | History | History Only |
 | --- | --- |
 | ![History view with timeline chart and per-app totals](docs/screenshots/history.png) | ![History Only mode with an elevated-restart banner](docs/screenshots/history-only.png) |
-| **History view** — Today, 7 Days, 30 Days, and All Time with an interactive timeline and sortable app table. | **History Only** — non-elevated sessions still show recorded history and offer a UAC restart for live capture. |
+| Usage by hour or day, with per-app totals. | Recorded history is available without Administrator rights. |
 
 ![Settings modal showing Start with Windows, database details, Open Folder, and Clear History](docs/screenshots/settings.png)
 
-<sub>Screenshots use the built-in browser preview fixture (`bun run dev`) and sample data. The desktop app renders the same React UI with real ETW and SQLite data.</sub>
+<sub>Screenshots use sample data from the browser preview (`bun run dev`). The desktop app shows the same UI with real data.</sub>
 
-## Download and install
+## Privacy
 
-Get the latest build from the [**Releases page**](https://github.com/hazemezz123/NetWatch/releases/latest). The v1.0.0 release contains:
+- **Local only.** No account, cloud sync, ads, telemetry, or update pings. NetWatch makes no network connections of its own.
+- **Stored:** app name and executable path, cached app icon, and hourly download/upload byte totals (Internet and local).
+- **Not stored:** packet contents, URLs, DNS names, remote IPs, or ports.
+- **Database:** `%LOCALAPPDATA%\NetWatch\usage.db`. History stays until you clear it in **Settings → Clear History** or delete that folder.
 
-| Asset | Size | What it is |
-| --- | ---: | --- |
-| [`NetWatch_1.0.0_x64-setup.exe`](https://github.com/hazemezz123/NetWatch/releases/download/v1.0.0/NetWatch_1.0.0_x64-setup.exe) | 3,085,531 bytes | Per-user NSIS installer (`installMode: currentUser`): no Administrator prompt to install, per-user Start Menu shortcut, and an uninstaller. |
-| [`NetWatch-1.0.0-x64-portable.exe`](https://github.com/hazemezz123/NetWatch/releases/download/v1.0.0/NetWatch-1.0.0-x64-portable.exe) | 11,486,720 bytes | Stand-alone release executable. Run it directly from any folder without installing. It still keeps its database in `%LOCALAPPDATA%\NetWatch`. |
-| [`SHA256SUMS.txt`](https://github.com/hazemezz123/NetWatch/releases/download/v1.0.0/SHA256SUMS.txt) | 193 bytes | SHA-256 checksums for both binaries. |
+See [Privacy and data details](#privacy-and-data-details) below for the exact schema and behavior.
 
-### Requirements
+## Technical details
 
-- **Windows 10 or 11, 64-bit.** Published builds target x64 Windows.
-- **WebView2 Runtime.** Preinstalled on Windows 11 and most up-to-date Windows 10 systems; the installer for Windows 10 ships with Microsoft Edge.
-- **Administrator rights for live capture.** History and normal browsing work as a standard user. Creating or removing the startup task also requires elevation.
+Everything below is for contributors, builders, and anyone who wants the exact behavior.
 
-### Install
+### Architecture and capture
 
-1. Download `NetWatch_1.0.0_x64-setup.exe` and run it. Installation is per-user and does not need an Administrator prompt.
-2. Start **NetWatch** from the Start Menu.
-   - If Windows starts it non-elevated, it opens in **History Only** mode. Click **Restart as Administrator** in the amber banner (or in the tray menu) and accept the UAC prompt to enable live capture.
-   - If you want live capture immediately, right-click the executable (or shortcut) and choose **Run as administrator**.
-3. Recording begins as soon as a live session starts. Totals are flushed every 15 seconds and once more on a clean exit.
-
-### Portable executable
-
-Download `NetWatch-1.0.0-x64-portable.exe`, move it wherever you like, and run it. No installer is needed. The database remains in `%LOCALAPPDATA%\NetWatch\usage.db`, and the autostart task always points at the executable's current path — re-toggle **Start with Windows** if you move the file.
-
-> **Unsigned builds.** NetWatch is not code-signed. Windows SmartScreen may show *"Windows protected your PC"*; choose **More info → Run anyway** if you trust the release, or [build it yourself](#build-from-source). You can verify the downloads before running them.
-
-### Verify downloads
-
-In PowerShell, from the folder containing the downloaded files:
-
-```powershell
-Get-FileHash .\NetWatch_1.0.0_x64-setup.exe -Algorithm SHA256
-Get-FileHash .\NetWatch-1.0.0-x64-portable.exe -Algorithm SHA256
-Get-Content .\SHA256SUMS.txt
+```mermaid
+flowchart TB
+    ETW["Kernel-Network ETW"] --> CORE["monitor-core"]
+    CORE -->|"1 s snapshots"| UI["Desktop UI"]
+    CORE -->|"15 s + final flush"| DB[("SQLite usage.db")]
+    DB -->|"history queries"| UI
+    CORE -->|"live table"| CLI["monitor-cli"]
+    DB -->|"history queries"| CLI
 ```
 
-Each computed hash should match the corresponding line in `SHA256SUMS.txt`.
+| Component | Responsibility |
+| --- | --- |
+| `crates/monitor-core` | Rust library: real-time ETW capture, process resolution, local/Internet classification, in-memory aggregation with interval speeds, icon extraction, SQLite schema and queries, background flusher |
+| `apps/netwatch-ui/src-tauri` | Tauri v2 desktop backend: IPC commands, 1-second `traffic-tick` events, tray icon and menu, single-instance handling, launch flags, UAC restart handoff, scheduled-task autostart |
+| `apps/netwatch-ui/src` | React 19 + TypeScript + Tailwind CSS v4 interface: Live and History views, custom SVG charts, sortable/filterable tables, Settings modal, browser preview fixture |
+| `crates/monitor-cli` | Terminal live table and history reports over the same core library and database |
 
-## Using NetWatch
+#### How capture works
 
-### Live vs History Only
+1. **ETW session.** `NetworkMonitor` starts a real-time ETW session named `NetWatchEtwSession` using [`ferrisetw`](https://crates.io/crates/ferrisetw). It subscribes to the `Microsoft-Windows-Kernel-Network` provider for IPv4 and IPv6 keywords at verbose level. Send/receive events for TCP and UDP are decoded (event IDs 10/11, 26/27, 42/43, 58/59, with opcode/name fallbacks). Before starting, any stale session with the same name left by an earlier crash is stopped.
+2. **Process attribution.** Each event's payload PID (falling back to the ETW header PID) is resolved through `sysinfo` to an executable path, cached per PID. PIDs 0/4 appear as `System`; an unresolvable PID appears as `Unknown (PID n)`. Traffic is keyed by lowercased executable path, so multiple processes from the same executable combine into one app row.
+3. **Local vs Internet.** The remote address is classified by `monitor-core::filter::classify`:
+   - **Local:** IPv4 loopback `127.0.0.0/8`, private `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, link-local `169.254.0.0/16`, multicast, broadcast, unspecified; IPv6 loopback, unspecified, unique-local `fc00::/7`, link-local `fe80::/10`, and multicast. IPv4-mapped IPv6 addresses use the IPv4 rules.
+   - **Internet:** every other address.
+4. **Aggregation.** Per-app counters track cumulative Internet/local bytes in each direction and pending deltas. Snapshots compute interval speeds from cumulative Internet counters for the 1-second UI ticker; the desktop and CLI each group apps for display.
+5. **Persistence.** A dedicated flusher thread drains pending deltas every 15 seconds and on shutdown, upserting hourly buckets in a single SQLite transaction. If a flush fails, deltas are restored to the aggregator and retried on the next flush. Icons are extracted lazily on first flush and stored as PNG blobs. SQLite runs in WAL mode with `synchronous=NORMAL`, foreign keys on, and a 5-second busy timeout.
+6. **Presentation.** The Tauri backend emits `traffic-tick` events every second while live. History and settings are loaded on demand through Tauri commands. The frontend has no charting library — charts and tables are custom React/SVG components.
+
+> Byte counts reflect the transfer sizes reported by the Kernel-Network ETW send/receive events for TCP and UDP, not raw packet-capture or adapter-level byte counters. Protocols or traffic that do not produce these events are not represented.
+
+### App behavior in detail
+
+#### Modes
 
 | Mode | How it starts | Live tab | History tab | Tray tooltip |
 | --- | --- | --- | --- | --- |
@@ -122,17 +143,9 @@ Each computed hash should match the corresponding line in `SHA256SUMS.txt`.
 
 Even when live capture cannot start, the History tab remains usable. ETW session startup failures are shown in the app instead of blocking startup.
 
-### First run
+**Restart as Administrator:** if UAC is accepted, the old instance stops capture, performs a final SQLite flush, and exits; the elevated copy starts capturing and opens the window. If UAC is cancelled, the current instance stays open and the banner reports that the restart was cancelled.
 
-1. Launch NetWatch.
-   - An elevated launch opens on the **Live** tab and immediately begins capturing.
-   - A non-elevated launch opens on **History** with an amber **History Only** banner.
-2. To enable live capture, click **Restart as Administrator** in the banner or the tray menu and accept the UAC prompt.
-   - **Accepted:** the old instance stops capture, performs a final SQLite flush, and exits; the elevated copy starts capturing and opens the window.
-   - **Cancelled:** nothing changes, the current instance keeps running, and the banner reports that the restart was cancelled.
-3. Browse the **Live** tab for current activity, or switch to **History** to review recorded usage.
-
-### Live tab
+#### Live tab
 
 - **KPI cards:** Download Speed, Upload Speed, and Session Internet (with local traffic in the subtitle). Peak download/upload speeds cover the last 60 seconds.
 - **Throughput chart:** rolling 60-second chart for Internet download and upload.
@@ -141,14 +154,14 @@ Even when live capture cannot start, the History tab remains usable. ETW session
 
 Session totals on the Live tab reset when live capture restarts. History totals persist across restarts.
 
-### History tab
+#### History tab
 
 - Choose **Today** (hourly bars), **7 Days**, **30 Days**, or **All Time** (daily bars).
 - Hover the timeline to inspect Internet download/upload totals for an hour or day.
 - KPI cards summarize total Internet, active apps, top consumer, and local traffic for the selected range.
 - The application table shows Internet down/up, total Internet, and total local bytes for the range, with the same search, local-only filter, and sorting controls.
 
-### Settings
+#### Settings
 
 Open Settings with the gear icon in the header. Every open reloads fresh data from the backend.
 
@@ -161,7 +174,7 @@ Open Settings with the gear icon in the header. Every open reloads fresh data fr
   - **Open Folder** creates the data directory if needed and opens it in Explorer.
   - **Clear History** uses an inline two-step confirmation. It deletes every row from `usage_hourly` and `apps` (including cached icons) in one transaction, runs `VACUUM` and `PRAGMA wal_checkpoint(TRUNCATE)`, refreshes the displayed size, clears the in-memory icon cache, and reloads the History view.
 
-### Tray and window lifecycle
+#### Tray and window lifecycle
 
 - Closing the window with **X** destroys the window and its WebView2 process; the tray icon and any live capture keep running in the background.
 - **Left-click** the tray icon, double-click it, or choose **Open NetWatch** to show the window. If it was closed, it is recreated from the configuration.
@@ -170,14 +183,14 @@ Open Settings with the gear icon in the header. Every open reloads fresh data fr
 - **Quit** stops ETW capture, performs the final SQLite flush, and exits the process.
 - NetWatch allows only one instance. Starting it again forwards to the running copy, which shows/focuses its window (recreating it if necessary); the second process exits.
 
-### Launch flags
+#### Launch flags
 
 | Flag | Effect |
 | --- | --- |
 | `--minimized` | Start in the tray only. No window or WebView2 process is created until you open NetWatch from the tray. The autostart task uses this flag. |
 | `--wait-for-pid <pid>` | Internal handoff flag: wait up to 5 seconds for process `<pid>` to exit before claiming the single-instance lock. Used by **Restart as Administrator** so the elevated copy does not collide with the exiting original. |
 
-## Command-line interface
+### Command-line interface
 
 `monitor-cli` is a small terminal companion built on the same `monitor-core` engine and database as the desktop app. Build it from the repository root:
 
@@ -224,7 +237,7 @@ TOTAL Internet: 140.89 MB (Down 129.21 MB / Up 11.58 MB)   Local: 7.42 MB   | Ap
 - The CLI and desktop app share `%LOCALAPPDATA%\NetWatch\usage.db`. Running `--history` while NetWatch is capturing is safe (WAL mode plus a busy timeout).
 - Run **either** the desktop live capture **or** `monitor-cli` live capture at a time. Both own the ETW session `NetWatchEtwSession`; a newly started live monitor stops and replaces the previous session.
 
-## Privacy and data
+### Privacy and data details
 
 NetWatch is local-first. The application does not include telemetry, analytics, ads, update pings, or cloud sync, and it makes no network connections of its own to report usage.
 
@@ -240,43 +253,9 @@ NetWatch is local-first. The application does not include telemetry, analytics, 
 - **Retention:** history is kept until you clear it. Use **Settings → Clear History** or delete `%LOCALAPPDATA%\NetWatch` after quitting NetWatch and any CLI monitor. Uninstalling the app does not automatically erase this folder.
 - **Fallback:** if the desktop app cannot open the default database, it logs the error and starts with an in-memory history store so the window can still open. In-memory data is not written to disk.
 
-## Architecture
+### Build from source
 
-```mermaid
-flowchart TB
-    ETW["Kernel-Network ETW"] --> CORE["monitor-core"]
-    CORE -->|"1 s snapshots"| UI["Desktop UI"]
-    CORE -->|"15 s + final flush"| DB[("SQLite usage.db")]
-    DB -->|"history queries"| UI
-    CORE -->|"live table"| CLI["monitor-cli"]
-    DB -->|"history queries"| CLI
-```
-
-The desktop UI is the Tauri v2 + React application; the component details are below.
-
-| Component | Responsibility |
-| --- | --- |
-| `crates/monitor-core` | Rust library: real-time ETW capture, process resolution, local/Internet classification, in-memory aggregation with interval speeds, icon extraction, SQLite schema and queries, background flusher |
-| `apps/netwatch-ui/src-tauri` | Tauri v2 desktop backend: IPC commands, 1-second `traffic-tick` events, tray icon and menu, single-instance handling, launch flags, UAC restart handoff, scheduled-task autostart |
-| `apps/netwatch-ui/src` | React 19 + TypeScript + Tailwind CSS v4 interface: Live and History views, custom SVG charts, sortable/filterable tables, Settings modal, browser preview fixture |
-| `crates/monitor-cli` | Terminal live table and history reports over the same core library and database |
-
-### How capture works
-
-1. **ETW session.** `NetworkMonitor` starts a real-time ETW session named `NetWatchEtwSession` using [`ferrisetw`](https://crates.io/crates/ferrisetw). It subscribes to the `Microsoft-Windows-Kernel-Network` provider for IPv4 and IPv6 keywords at verbose level. Send/receive events for TCP and UDP are decoded (event IDs 10/11, 26/27, 42/43, 58/59, with opcode/name fallbacks). Before starting, any stale session with the same name left by an earlier crash is stopped.
-2. **Process attribution.** Each event's payload PID (falling back to the ETW header PID) is resolved through `sysinfo` to an executable path, cached per PID. PIDs 0/4 appear as `System`; an unresolvable PID appears as `Unknown (PID n)`. Traffic is keyed by lowercased executable path, so multiple processes from the same executable combine into one app row.
-3. **Local vs Internet.** The remote address is classified by `monitor-core::filter::classify`:
-   - **Local:** IPv4 loopback `127.0.0.0/8`, private `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, link-local `169.254.0.0/16`, multicast, broadcast, unspecified; IPv6 loopback, unspecified, unique-local `fc00::/7`, link-local `fe80::/10`, and multicast. IPv4-mapped IPv6 addresses use the IPv4 rules.
-   - **Internet:** every other address.
-4. **Aggregation.** Per-app counters track cumulative Internet/local bytes in each direction and pending deltas. Snapshots compute interval speeds from cumulative Internet counters for the 1-second UI ticker; the desktop and CLI each group apps for display.
-5. **Persistence.** A dedicated flusher thread drains pending deltas every 15 seconds and on shutdown, upserting hourly buckets in a single SQLite transaction. If a flush fails, deltas are restored to the aggregator and retried on the next flush. Icons are extracted lazily on first flush and stored as PNG blobs. SQLite runs in WAL mode with `synchronous=NORMAL`, foreign keys on, and a 5-second busy timeout.
-6. **Presentation.** The Tauri backend emits `traffic-tick` events every second while live. History and settings are loaded on demand through Tauri commands. The frontend has no charting library — charts and tables are custom React/SVG components.
-
-> Byte counts reflect the transfer sizes reported by the Kernel-Network ETW send/receive events for TCP and UDP, not raw packet-capture or adapter-level byte counters. Protocols or traffic that do not produce these events are not represented.
-
-## Build from source
-
-### Prerequisites
+#### Prerequisites
 
 - Windows 10/11 x64.
 - [Rust](https://rustup.rs/) stable toolchain with the MSVC target (the workspace uses edition 2024).
@@ -284,7 +263,7 @@ The desktop UI is the Tauri v2 + React application; the component details are be
 - Tauri v2 Windows prerequisites: Microsoft C++ Build Tools and the WebView2 Runtime. The first bundling run downloads the NSIS tooling automatically.
 - An internet connection for the first dependency install.
 
-### Clone and install frontend dependencies
+#### Clone and install frontend dependencies
 
 ```powershell
 git clone https://github.com/hazemezz123/NetWatch.git
@@ -293,7 +272,7 @@ cd apps\netwatch-ui
 bun install
 ```
 
-### Run in development
+#### Run in development
 
 ```powershell
 # From apps\netwatch-ui
@@ -311,7 +290,7 @@ bun run dev
 
 This serves `http://127.0.0.1:1420/` with a deterministic in-browser mock backend. Append `?preview=history` to preview the non-elevated History Only state, including the disabled startup switch and the UAC-cancel restart path. Real desktop runs never use the mock backend.
 
-### Build the desktop app
+#### Build the desktop app
 
 ```powershell
 # From apps\netwatch-ui
@@ -327,15 +306,7 @@ Outputs (relative to the repository root):
 
 The workspace release profile uses `lto = "thin"`, `codegen-units = 1`, `strip = true`, and `opt-level = 3`. For a debug build with the frontend embedded, use `bun run tauri build --debug --no-bundle` from `apps\netwatch-ui`.
 
-### Build the CLI
-
-```powershell
-# From the repository root
-cargo build --release -p monitor-cli
-# -> target\release\monitor-cli.exe
-```
-
-### Run the checks
+#### Run the checks
 
 ```powershell
 # From the repository root
@@ -354,7 +325,7 @@ bun run build
 
 More desktop-specific details and implementation notes live in [`apps/netwatch-ui/README.md`](apps/netwatch-ui/README.md).
 
-## Testing and verification
+### Testing and verification
 
 At v1.0.0:
 
@@ -365,7 +336,7 @@ At v1.0.0:
 - **Release runtime:** a release-profile build verified `--minimized` tray-only startup (no window or WebView2 process, about 23 MB working set), single-instance handoff surfacing the window, window close leaving the tray process alive, and relaunch recreating the window. These lifecycle checks ran with an isolated bundle identifier; the shipping v1.0.0 artifacts were then rebuilt with `com.netwatch.app`.
 - **Not exercised in the build environment:** the build machine had no elevated interactive session, so the real UAC prompt/handoff, creating the `/RL HIGHEST` logon task, live ETW capture from the final release executable, and running the NSIS installer were not tested end-to-end there. Their pure logic is covered by the unit tests above. See [`apps/netwatch-ui/README.md`](apps/netwatch-ui/README.md#verification-notes-phase-4) for details.
 
-## Troubleshooting
+### Troubleshooting
 
 **The app says History Only and Live capture is unavailable.**
 Live ETW capture needs an elevated token. Click **Restart as Administrator** in the banner or tray menu and accept UAC, or right-click `netwatch-ui.exe` and choose **Run as administrator**. If you cancel UAC, the existing instance stays open. If you are already elevated and see a live-capture error, another monitor may have replaced the ETW session; quit other NetWatch live monitors and use **Quit** / relaunch to restart capture.
@@ -386,12 +357,20 @@ Both live monitors use the ETW session name `NetWatchEtwSession`; starting one s
 That is the single-instance behavior. The new process hands off to the running copy, which should show or recreate its window. If the running copy was started with `--minimized`, look for the tray icon — Windows 11 may place new tray icons in the hidden-icons overflow menu. Choose **Open NetWatch** from the tray menu.
 
 **SmartScreen or antivirus warns about the download.**
-The binaries are unsigned. Verify the SHA-256 hashes against `SHA256SUMS.txt`, or build from source with the steps above.
+The binaries are unsigned. Verify the SHA-256 hashes against `SHA256SUMS.txt`:
+
+```powershell
+Get-FileHash .\NetWatch_1.0.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\NetWatch-1.0.0-x64-portable.exe -Algorithm SHA256
+Get-Content .\SHA256SUMS.txt
+```
+
+Or build from source with the steps above.
 
 **I moved the portable executable and autostart stopped working.**
 The `NetWatchAutostart` task stores the absolute executable path. Run the moved executable as Administrator and toggle **Start with Windows** off and on again, or update the task's action in Task Scheduler.
 
-## Project layout
+### Project layout
 
 ```text
 .
@@ -413,7 +392,7 @@ The `NetWatchAutostart` task stores the absolute executable path. Run the moved 
 └── README.md
 ```
 
-## Contributing
+### Contributing
 
 Issues and pull requests are welcome.
 
@@ -421,6 +400,16 @@ Issues and pull requests are welcome.
 - For bugs, include your Windows version, how you ran NetWatch (installer, portable, or dev build), whether it was elevated, and the exact error text or steps to reproduce.
 - Before opening a pull request, run the Rust and frontend checks listed under [Build from source](#build-from-source) and keep changes focused.
 - Please do not include personal network traces, executable paths you consider sensitive, or database files in reports unless necessary.
+
+### Acknowledgments
+
+NetWatch is built with the help of these open-source projects and platform APIs:
+
+- [Rust](https://www.rust-lang.org/), [Tauri v2](https://tauri.app/), [React](https://react.dev/), [TypeScript](https://www.typescriptlang.org/), [Vite](https://vite.dev/), [Tailwind CSS](https://tailwindcss.com/), and [Bun](https://bun.sh/)
+- [`ferrisetw`](https://crates.io/crates/ferrisetw) for ETW tracing, [`rusqlite`](https://crates.io/crates/rusqlite) for SQLite, [`sysinfo`](https://crates.io/crates/sysinfo) for process metadata, and [`windows-sys`](https://crates.io/crates/windows-sys) for Win32 APIs
+- Windows ETW provider `Microsoft-Windows-Kernel-Network`
+
+Windows is a trademark of Microsoft Corporation. NetWatch is an independent project and is not affiliated with or endorsed by Microsoft.
 
 ## License
 
@@ -430,13 +419,3 @@ NetWatch is dual-licensed under either of:
 - **Apache License, Version 2.0** — see [`LICENSE-APACHE`](LICENSE-APACHE)
 
 at your option. Third-party dependencies remain under their own licenses.
-
-## Acknowledgments
-
-NetWatch is built with the help of these open-source projects and platform APIs:
-
-- [Rust](https://www.rust-lang.org/), [Tauri v2](https://tauri.app/), [React](https://react.dev/), [TypeScript](https://www.typescriptlang.org/), [Vite](https://vite.dev/), [Tailwind CSS](https://tailwindcss.com/), and [Bun](https://bun.sh/)
-- [`ferrisetw`](https://crates.io/crates/ferrisetw) for ETW tracing, [`rusqlite`](https://crates.io/crates/rusqlite) for SQLite, [`sysinfo`](https://crates.io/crates/sysinfo) for process metadata, and [`windows-sys`](https://crates.io/crates/windows-sys) for Win32 APIs
-- Windows ETW provider `Microsoft-Windows-Kernel-Network`
-
-Windows is a trademark of Microsoft Corporation. NetWatch is an independent project and is not affiliated with or endorsed by Microsoft.
